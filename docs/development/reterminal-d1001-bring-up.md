@@ -17,7 +17,7 @@ header.
 | Backlight | LEDC PWM GPIO14; enable PCA9535 P0.7 |
 | Panel reset | PCA9535 P0.2 |
 | Touch | GSL3670, I2C0 SCL 38 / SDA 37, address 0x40, INT GPIO16, reset PCA9535 P1.4 |
-| System I2C | I2C1 SCL 21 / SDA 20: PCA9535 0x20, ES8311 0x18, PCF8563 0x51, LSM6DS3TR-C |
+| System I2C | I2C1 SCL 21 / SDA 20: PCA9535 0x20, ES8311 0x18, PCF8563 0x51, LSM6DS3TR-C 0x6a |
 | PCA9535 rails | P0.0 LCD power, P0.2 LCD reset, P0.6 battery read, P0.7 backlight; P1.0 3V3 hold, P1.2 charge, P1.3 PA, P1.4 touch reset |
 | Audio | ES8311 I2S0 MCLK 33 / BCLK 32 / LRCLK 31 / SDOUT 30; PA PCA9535 P1.3 |
 | Wi-Fi C6 | SDIO CMD 6, CLK 11, D0 7, D1 8, D2 9, D3 10, CHIP_PU 13; UART TX 48 / RX 47, BOOT 12 |
@@ -136,6 +136,10 @@ roughly 100 ms before it is cleared.
 
 Audio is implemented through ES8311 on I2S0 (MCLK 33 / BCLK 32 / LRCLK 31 /
 SDOUT 30, codec on I2C1 at 0x18) with the speaker amplifier on PCA9535 P1.3.
-SD card, battery, RTC and the IMU are follow-up milestones; the MVP registers
-no battery/storage peripheral and `Platform::Publish()` fills them with
+The LSM6DS3TR-C 6-axis IMU is initialized on I2C1 (0x6a) through the shared
+system I2C executor and registers built-in accelerometer and gyroscope channels
+when detected, with `D1001InertialAxis` mapping chip axes to `{+y, +x, -z}` for
+the 800x1280 portrait panel.
+SD card, battery and RTC are follow-up milestones; the profile registers no
+battery/storage peripheral and `Platform::Publish()` fills them with
 unavailable implementations.
