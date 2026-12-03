@@ -260,7 +260,7 @@ esp_err_t PowerKey::WaitForConnectedWake() {
     PostRecheckIfLow(this);
     // The battery poll is suspended with the display. Cover a missed ISR job
     // or a shared line already held low; only a confirmed PMU event ends the wait.
-    while (xSemaphoreTake(standby_signal_, pdMS_TO_TICKS(1000)) != pdTRUE) {
+    while (xSemaphoreTake(standby_signal_, pdMS_TO_TICKS(kStandbyRecheckMs)) != pdTRUE) {
         PostRecheckIfLow(this);
     }
     mode_.store(KeyMode::kTransition, std::memory_order_release);

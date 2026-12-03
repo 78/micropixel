@@ -22,12 +22,12 @@ CONFIG_ESP_WIFI_SLP_DEFAULT_WAIT_BROADCAST_DATA_TIME=10
 # off and the native Wi-Fi station is serving traffic in modem sleep.
 CONFIG_PM_ENABLE=y
 # CONFIG_PM_DFS_INIT_AUTO is not set
-# Automatic light sleep while the station stays associated was tried on 2026-12-03 and
-# reverted: with tickless idle and MAC/BB power-down the associated standby still measured
-# 35 mA (the sleep never engaged, because arming the shared PMU line as a wake source fails
-# while events are pending) and the board began waking itself. The associated path stays
-# awake on purpose; only the link-less path sleeps (12 mA).
-# CONFIG_FREERTOS_USE_TICKLESS_IDLE is not set
+# Automatic light sleep while the station stays associated. The first attempt tied it to
+# arming GPIO0 as a level wake source and failed (the shared PMU line refused the arming, so
+# the sleep was switched off, and the level wake collided with the edge interrupt). The wake
+# path is now the task recheck in power_key.cpp; these two only let the chip idle down.
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_ESP_PHY_MAC_BB_PD=y
 
 # The UART0 pads carry the Dock I2C bus after startup, so there is no UART console, and
 # the USB Serial/JTAG pads only reach a header on the Dock: no secondary console either.

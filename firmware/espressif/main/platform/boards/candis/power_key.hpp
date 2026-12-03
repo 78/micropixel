@@ -73,6 +73,10 @@ class PowerKey final {
     // and used to abort the cycle or end connected standby within a second.
     static constexpr int64_t kSleepReleaseSettleUs = 1500LL * 1000LL;
     static constexpr uint64_t kHeldLineRecheckUs = 100'000U;
+    // How often the standby task looks at the PMU while the chip auto-sleeps. The key is
+    // found by this recheck rather than by a GPIO level wake, so it bounds the press-to-wake
+    // latency; 200 ms keeps a timer wake roughly every 5th of a second.
+    static constexpr uint32_t kStandbyRecheckMs = 200U;
     static constexpr uint32_t kKeyEvent =
         drivers::Tg28EspInterrupt::kPowerOnShort | drivers::Tg28EspInterrupt::kPowerOnLong;
     // Raised on the same line when a USB supply is plugged in; it wakes a sleeping board.

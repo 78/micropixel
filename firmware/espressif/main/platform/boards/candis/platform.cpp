@@ -927,18 +927,30 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
     }
 
     esp_pm_config_t saved_clocks{};
-    // Light sleep is not enabled while the station is associated. Attempting it here made
-    // the standby worse, not better: on hardware it measured the same 35 mA (so the sleep
-    // never engaged — PrepareForLightSleep() refuses while the shared PMU line is held)
-    // and the board started waking itself again. The associated path keeps the CPU awake
-    // and only arms the Wi-Fi modem sleep; the link-less path (WaitInLightSleep) is the one
-    // that really sleeps, at 12 mA.
+    // Automatic light sleep while the station stays associated, with GPIO0 left alone: the
+    // PWRON line stays an ordinary edge interrupt and the periodic task recheck in
+    // WaitForConnectedWake() is what notices a press (a timer wake, not a level wake). The
+    // earlier attempt tied this to PrepareForLightSleep()'s level-wake arming, and that
+    // coupling was the failure: GPIO0 is the shared open-drain TG28/RX8130CE line, so the
+    // arming refused while it was held low and the sleep was switched off (35 mA), while the
+    // level wake sharing the edge interrupt type produced spurious screen-on. Keep the two
+    // independent; the keyboard latency of the recheck is the price and is tuned separately.
     const esp_pm_config_t standby_clocks{
         .max_freq_mhz = 240,
         .min_freq_mhz = CONFIG_XTAL_FREQ,
-        .light_sleep_enable = false,
+        .light_sleep_enable = true,
     };
     candis::LogSleepClockState("standby entry", candis::ReadSleepClockState());
+#ifdef MICROPIXEL_CANDIS_RETAIN_PSRAM_CLOCK
+    // Hold the XTAL domain for the whole standby, exactly as the link-less light sleep does.
+    // psram_sleep_clock.h only keeps the calibrated MPLL when both the HP and the LP sleep
+    // XTAL retention bits are set; without this reference the automatic sleep in this path
+    // would enter with the PLL retention silently inactive.
+    const esp_err_t xtal = esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_ON);
+    if (xtal != ESP_OK) {
+        ESP_LOGW(board_detail::kTag, "XTAL domain not retained for the standby: %s", esp_err_to_name(xtal));
+    }
+#endif
     // Remember the first configuration this boot ran with, and restore that rather than
     // whatever was current: a failed restore would otherwise leave 240/XTAL in place and
     // the next cycle would adopt it as the new baseline, capping the CPU until a reboot.
@@ -990,6 +1002,10 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
             status = restore;
         }
     }
+#ifdef MICROPIXEL_CANDIS_RETAIN_PSRAM_CLOCK
+    // Symmetric release of this cycle's XTAL reference.
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF));
+#endif
     return status;
 }
 
