@@ -1,6 +1,6 @@
 # Host 固件构建与烧录指南
 
-本文说明如何构建和烧录 Metalio-Claw4（ESP32-P4）产品固件，以及 ESP-Mosaico（ESP32-S31）、
+本文说明如何构建和烧录 Metalio-Claw4（ESP32-P4）产品固件，以及 ESP-Mosaico、Candis（ESP32-S31）、
 ESP32-S3-BOX-3、立创开发板 SZPI ESP32-S3 和 M5Stack CoreS3 固件。以下命令均在仓库根目录执行。
 
 ## 1. 准备环境
@@ -151,6 +151,35 @@ down/up 且 pressed/released 状态同步；v1.0 的 Demo Devices 页选择 `Ora
 退出页面恢复熄灭，v1.1/v1.2 不应列出该 LED；插拔 Type-C/VIN 时电池与外部供电状态在 2 秒级更新；逐根检查公开 GPIO 不与显示、
 触摸、音频、电源和调试脚冲突。
 如果 ESP-IDF preview 自身出现源码/header 不同步，应更新或重装对应 SDK，不在项目仓库中修补本机 IDF。
+
+## ESP32-S31 / Candis
+
+Candis 与 ESP-Mosaico 同为 ESP32-S31 target，使用独立的 `candis` profile、独立的板级
+[`sdkconfig.candis.defaults`](../../firmware/espressif/sdkconfig.candis.defaults)和分区表
+`partitions.s31.csv`。
+
+```sh
+bash tools/s31.sh build-host candis
+bash tools/s31.sh flash-host candis /dev/cu.usbmodemXXXX
+bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX
+bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX --reset  # 从应用启动开始抓日志
+python3 tools/micropixel --transport usb --port /dev/cu.usbmodemXXXX screenshot --output screenshot.jpg
+bash tools/s31.sh fullclean-host candis  # 仅在需要清除 Candis 构建缓存时使用
+```
+
+`build-host`、`flash-host`、`monitor` 和 `fullclean-host` 的第一个参数是板名，省略时为 ESP-Mosaico。
+默认构建目录为 `build/host-esp32s31-candis`，可用 `CANDIS_HOST_BUILD_DIR` 指定。
+只有一台匹配的 Candis 时可以省略端口，也可用 `CANDIS_PORT` 指定。默认 `CANDIS_BAUD=460800`。
+
+板载 USB-C 连接的是 USB OTG，没有 UART0 下载。Host 固件启动后置 USB CDC 控制台，
+应用态的 USB 产品名是 `MicroPixel Candis`。`flash-host candis` 据此识别应用口，用与 ESP-Mosaico
+相同的 DTR/RTS 握手请求芯片进入 ROM 下载，再等待 ROM 产品名 `ESP32-S31` 出现在同一 USB
+物理位置后写入。首次烧录，或应用固件无法启动时，按住 BOOT 再给 PWRON 上电进入 ROM 下载。
+如果应用串口断开后一直没有枚举 ROM 串口，重新插拔板载 USB-C 后再识别端口。
+固件只把 esptool 的 DTR/RTS 握手当作下载请求，普通终端的打开与关闭不会让板子复位。
+
+UART0 焊盘在启动后用作 Dock 的 I²C 总线，不能同时接串口。`monitor`、`esptool` 和
+`micropixel` 本地控制共用同一个 CDC 端口，同一时刻只能有一个程序打开它。
 
 ## ESP32-P4 / 酷世DIY ESP32-P4C5 4.3 寸
 

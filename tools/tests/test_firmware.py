@@ -51,6 +51,7 @@ class FirmwareProfileTest(unittest.TestCase):
                 "ksdiy-p4c5",
                 "ksdiy-p4c5-landscape",
                 "p4-null",
+                "candis",
                 "esp-mosaico",
                 "s31-null",
                 "s3-null",
@@ -88,6 +89,21 @@ class FirmwareProfileTest(unittest.TestCase):
         )
         self.assertEqual(
             self.profiles["esp-mosaico"].rom_usb_products,
+            ("ESP32-S31",),
+        )
+        self.assertTrue(self.profiles["candis"].flash)
+        self.assertTrue(self.profiles["candis"].monitor)
+        self.assertEqual(self.profiles["candis"].flash_before, "no-reset")
+        candis_defaults = ";".join(
+            str(path) for path in self.profiles["candis"].sdkconfig_defaults
+        )
+        self.assertTrue(candis_defaults.endswith("sdkconfig.candis.defaults"))
+        self.assertEqual(
+            self.profiles["candis"].application_usb_products,
+            ("MicroPixel Candis",),
+        )
+        self.assertEqual(
+            self.profiles["candis"].rom_usb_products,
             ("ESP32-S31",),
         )
         self.assertFalse(self.profiles["p4-null"].monitor)

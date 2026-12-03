@@ -21,7 +21,7 @@ if(CONFIG_MICROPIXEL_BOARD_ESP32_S3_BOX_3 OR CONFIG_MICROPIXEL_BOARD_SZPI_ESP32S
         "${micropixel_builtin_font_source_dir}/font_builtin_latin_12.c"
         "${micropixel_builtin_font_source_dir}/font_builtin_latin_14.c"
         "${micropixel_builtin_font_source_dir}/font_builtin_latin_18.c")
-elseif(CONFIG_MICROPIXEL_BOARD_ESP_MOSAICO)
+elseif(CONFIG_MICROPIXEL_BOARD_ESP_MOSAICO OR CONFIG_MICROPIXEL_BOARD_CANDIS)
     set(micropixel_builtin_font_sources
         "${micropixel_builtin_font_source_dir}/font_builtin_latin_14.c"
         "${micropixel_builtin_font_source_dir}/font_builtin_latin_16.c"

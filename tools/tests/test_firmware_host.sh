@@ -420,6 +420,8 @@ build_and_run ina226_driver \
     "$workspace_root/tools/tests/device_stubs/fake_i2c_bus.cpp" \
     "$workspace_root/firmware/espressif/main/platform/drivers/power/ina226.cpp"
 
+source "$workspace_root/tools/tests/candis_host_tests.sh"
+
 build_and_run rx8130_driver \
     -iquote "$workspace_root/tools/tests/device_stubs" \
     "$workspace_root/tools/tests/test_rx8130_driver.cpp" \

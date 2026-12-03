@@ -182,6 +182,13 @@ menu "MicroPixel board backends"
             Camera, microphones, keys, SD card and the PMIC power key remain
             outside this board profile.
 
+    config MICROPIXEL_BOARD_CANDIS
+        bool "Candis"
+        depends on IDF_TARGET_ESP32S31
+        help
+            Candis core board with ST7801N AMOLED, CST9220 touch, TG28 power
+            management and the optional Candis Dock baseboard.
+
     config MICROPIXEL_BOARD_ESP_MOSAICO
         bool "ESP-Mosaico"
         depends on IDF_TARGET_ESP32S31
@@ -340,6 +347,17 @@ menu "MicroPixel board backends"
             Allocate two LVGL draw buffers so rendering can overlap display
             transfer. Board sdkconfig defaults must select this explicitly;
             the board backend does not force it.
+
+    config MICROPIXEL_CANDIS_LVGL_DOUBLE_BUFFER
+        bool "Use two LVGL partial buffers on Candis"
+        depends on MICROPIXEL_BOARD_CANDIS
+        default n
+        help
+            Allocate two LVGL draw buffers. LVGL then renders the next area while
+            the previous one is still being copied into the panel shadow, instead
+            of waiting for the copy. This remains partial rendering; it does not
+            allocate a second panel shadow. Board sdkconfig defaults must select
+            this explicitly; the board backend does not force it.
 
     config MICROPIXEL_APP_SURFACE_HW_MIN_AREA_PIXELS
         int "Minimum App Surface operation sent to PPA/DMA2D"
