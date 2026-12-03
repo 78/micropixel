@@ -107,8 +107,10 @@ The Seeed BSP repository is a reference only (ESP-IDF 5.4.x/5.5); the board code
 targets IDF 6.1. `patched_components/esp_lcd_touch_gsl3670` is a MicroPixel
 Apache-2.0 raw-report driver and intentionally excludes Silead's GPL
 `gsl_point_id.c` and firmware blob. ES8311 audio output is implemented on
-I2S0 with the amplifier on PCA9535 P1.3; SD, battery, RTC and IMU are not in
-this profile yet.
+I2S0 with the amplifier on PCA9535 P1.3, and the LSM6DS3TR-C IMU on I2C1 is
+registered through `PolledInertialSensorPeripheral` with `D1001InertialAxis`
+mapping chip axes to `{+y, +x, -z}` for the 800×1280 portrait panel. SD, battery
+and RTC are not in this profile yet.
 
 ## Candis
 

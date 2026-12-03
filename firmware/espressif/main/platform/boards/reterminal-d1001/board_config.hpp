@@ -17,8 +17,8 @@ inline constexpr int32_t kDisplayHeight = 1280;
 // measuring the module, never by guessing.
 inline constexpr uint32_t kDisplayRefreshRateHz = 51U;
 
-// System I2C (I2C1): PCA9535 expander, ES8311 codec, PCF8563 RTC and the
-// LSM6DS3TR-C IMU.
+// System I2C (I2C1): PCA9535 expander (0x20), ES8311 codec (0x18), PCF8563 RTC
+// (0x51) and the LSM6DS3TR-C 6-axis IMU (0x6a).
 inline constexpr i2c_port_num_t kSystemI2cPort = I2C_NUM_1;
 inline constexpr gpio_num_t kSystemI2cScl = GPIO_NUM_21;
 inline constexpr gpio_num_t kSystemI2cSda = GPIO_NUM_20;

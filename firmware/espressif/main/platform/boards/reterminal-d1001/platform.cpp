@@ -12,13 +12,16 @@
 #include "platform/boards/reterminal-d1001/board_hardware.hpp"
 #include "platform/boards/reterminal-d1001/d1001_state.hpp"
 #include "platform/boards/reterminal-d1001/display_hardware.hpp"
+#include "platform/boards/reterminal-d1001/inertial_axis.hpp"
 #include "platform/boards/reterminal-d1001/power_controller.hpp"
 #include "platform/boards/reterminal-d1001/power_key.hpp"
 #include "platform/boards/reterminal-d1001/presentation.hpp"
 #include "platform/boards/reterminal-d1001/touch_hardware.hpp"
+#include "platform/drivers/sensors/lsm6ds3.hpp"
 #include "platform/lvgl/guest_graphics_operations.hpp"
 #include "platform/memory/ext_ram_bss.hpp"
 #include "platform/memory/internal_ram.hpp"
+#include "platform/sensors/polled_inertial_sensor_peripheral.hpp"
 #include "platform/transports/development_display_control.hpp"
 #include "platform/wifi/esp_hosted_radio.hpp"
 #include "platform/wifi/wifi_manager.hpp"
@@ -111,6 +114,11 @@ class ReTerminalD1001Board final : public Board {
             ESP_LOGW(kTag, "audio unavailable for this boot: %s", esp_err_to_name(audio_status));
         }
 
+        // The LSM6DS3TR-C IMU on I2C1 is optional: a missing chip must not stop
+        // the Host. D1001InertialAxis maps chip axes to the 800x1280 portrait
+        // device frame (+y, +x, -z).
+        inertial_sensors_.Initialize(hardware_.I2cBus(), state_.system_i2c_executor);
+
         // The green key is optional: failure to configure it costs the key,
         // never the boot. A short press toggles the screen; a one-second hold
         // requests power off.
@@ -162,9 +170,23 @@ class ReTerminalD1001Board final : public Board {
         // Wi-Fi runs on the on-board ESP32-C6 over ESP-Hosted SDIO. A missing or
         // mismatched coprocessor firmware only costs the network.
         registration.SetWifi(wifi_);
-        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s",
-                 touch_status == ESP_OK ? "polling" : "off", audio_status == ESP_OK ? "ES8311" : "off");
-        return context.Publish(registration) ? ESP_OK : ESP_ERR_INVALID_STATE;
+        bool registered = true;
+        if (inertial_sensors_.acceleration_available()) {
+            registered =
+                registration.AddSensor(inertial_sensors_, sensors::PolledInertialSensorPeripheral::kAcceleration,
+                                       "Built-in LSM6DS3TR-C accelerometer") &&
+                registered;
+        }
+        if (inertial_sensors_.angular_velocity_available()) {
+            registered =
+                registration.AddSensor(inertial_sensors_, sensors::PolledInertialSensorPeripheral::kAngularVelocity,
+                                       "Built-in LSM6DS3TR-C gyroscope") &&
+                registered;
+        }
+        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s",
+                 touch_status == ESP_OK ? "polling" : "off", audio_status == ESP_OK ? "ES8311" : "off",
+                 inertial_sensors_.acceleration_available() ? "LSM6DS3TR-C" : "off");
+        return registered && context.Publish(registration) ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
 
     void BindBackgroundExecutor(work::BackgroundExecutor& executor) override {
@@ -186,6 +208,17 @@ class ReTerminalD1001Board final : public Board {
     reterminal_d1001::BoardHardware hardware_{};
     audio::Es8311I2sAudioSink audio_output_{reterminal_d1001::board::AudioConfig(hardware_),
                                             {.amplifier_voltage = 5.0F, .codec_dac_voltage = 3.3F}};
+    drivers::Lsm6ds3 inertial_{};
+    drivers::Lsm6ds3::Vector acceleration_source_{inertial_, drivers::Lsm6ds3::Kind::kAcceleration};
+    drivers::Lsm6ds3::Vector angular_velocity_source_{inertial_, drivers::Lsm6ds3::Kind::kAngularVelocity};
+    reterminal_d1001::D1001InertialAxis acceleration_{acceleration_source_};
+    reterminal_d1001::D1001InertialAxis angular_velocity_{angular_velocity_source_};
+    sensors::PolledInertialSensorPeripheral inertial_sensors_{acceleration_,
+                                                              angular_velocity_,
+                                                              {.log_tag = "d1001_imu",
+                                                               .model = "LSM6DS3TR-C",
+                                                               .acceleration_timer_name = "d1001_accel",
+                                                               .angular_velocity_timer_name = "d1001_gyro"}};
     reterminal_d1001::D1001PowerController power_;
     reterminal_d1001::D1001PowerKey power_key_;
     wifi::EspHostedRadio wifi_radio_{};

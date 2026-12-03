@@ -167,10 +167,10 @@ menu "MicroPixel board backends"
         help
             Bring up the Seeed reTerminal D1001 (ESP32-P4, 32 MiB PSRAM): the
             native 800x1280 MIPI-DSI JD9365 panel with GSL3670 touch, the
-            PCA9535 rail expander, ES8311 speaker audio and the shared App
-            Hall/Guest Graphics stack. Wi-Fi runs on the on-board ESP32-C6
-            through esp_hosted. The power key, SD card, battery, RTC and
-            sensors remain outside this MVP board profile.
+            PCA9535 rail expander, ES8311 speaker audio, the LSM6DS3TR-C IMU,
+            the green power key and the shared App Hall/Guest Graphics stack.
+            Wi-Fi runs on the on-board ESP32-C6 through esp_hosted. SD card,
+            battery and RTC remain outside this board profile.
 
     config MICROPIXEL_BOARD_KSDIY_P4C5
         bool "KSDIY ESP32-P4C5 4.3-inch board"
