@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <atomic>
@@ -39,6 +40,7 @@ class Es8389AudioSink final : public audio::I2sCodecAudioSink {
     // initialized (it is: the rail was left on) and so never re-runs the Start() that
     // would drive the line, which is why this has to be done for it.
     void RestoreAfterSleep();
+    void HoldAmplifiersOff();
 
    protected:
     [[nodiscard]] const audio_codec_if_t* CreateCodec(const audio_codec_ctrl_if_t* control,

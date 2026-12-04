@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <array>
@@ -16,42 +17,6 @@
 #include "work/task_policy.hpp"
 
 namespace micropixel::platform::candis {
-
-// Panel path counters. PanelTransport::TakeStats() reports them as the delta since the
-// previous call; all of them are maintained by the task that owns the transport lock.
-struct PanelStats final {
-    // Tearing edges a frame sync actually waited for.
-    uint32_t tearing_edges{0U};
-    uint32_t tearing_timeouts{0U};
-    uint32_t frame_syncs{0U};
-    uint32_t transfers{0U};
-    uint32_t errors{0U};
-    uint32_t max_guest_window_us{0U};
-    uint32_t ui_te_samples{0U};
-    uint32_t max_ui_te_to_begin_us{0U};
-    uint32_t max_ui_te_to_done_us{0U};
-    // Synced windows that started on an edge which had just passed because the scan
-    // had not reached their first row yet.
-    uint32_t early_starts{0U};
-    // Beam chase of synced windows: by how much the panel scan reached the first or the
-    // last row of a window before its pixels did. Zero means every transfer stayed ahead.
-    uint32_t max_head_deficit_us{0U};
-    uint32_t max_tail_deficit_us{0U};
-    // Pauses between the end of one strip and the start of the next: total, count and
-    // longest, over the synced windows of the period.
-    uint64_t strip_gap_us{0U};
-    uint32_t strip_gaps{0U};
-    uint32_t max_strip_gap_us{0U};
-    // Largest deviation of a tearing period from the nominal frame time.
-    uint32_t max_te_period_deviation_us{0U};
-    // Guest windows: tearing edge to the last queued pixel (max over the period).
-    uint32_t guest_te_samples{0U};
-    uint32_t max_guest_te_to_done_us{0U};
-    uint64_t transferred_bytes{0U};
-    uint64_t transfer_us{0U};
-    uint64_t tearing_wait_us{0U};
-    uint32_t max_transfer_us{0U};
-};
 
 // When a window is synchronized to the panel frame.
 enum class FrameSync : uint8_t {
@@ -102,9 +67,6 @@ class PanelTransport final {
 
     [[nodiscard]] esp_lcd_panel_io_handle_t io() const { return io_; }
     [[nodiscard]] bool visible() const { return visible_; }
-    // `stats` receives the activity since the previous call; maxima are over that period.
-    void TakeStats(PanelStats& stats);
-
     [[nodiscard]] esp_err_t SetVisible(bool visible);
     [[nodiscard]] esp_err_t SetSleeping(bool sleeping);
     // `level` is the value of the controller's 8-bit brightness register (0x51).
@@ -134,9 +96,8 @@ class PanelTransport final {
     // Sets the transfer window of the next colour transfer.
     [[nodiscard]] esp_err_t AddressWindow(int x1, int y1, int x2, int y2);
     // The caller holds lock_.
-    [[nodiscard]] bool WaitTearingEdge();
+    void WaitTearingEdge();
     [[nodiscard]] bool StartOnRecentEdge(int y2);
-    void RecordTearingPeriod();
     [[nodiscard]] esp_err_t WaitForTransfer();
     [[nodiscard]] esp_err_t QueueWindow(int x1, int y1, int x2, int y2, const void* pixels, bool last_window,
                                         bool address);
@@ -148,19 +109,9 @@ class PanelTransport final {
     SemaphoreHandle_t lock_{};
     SemaphoreHandle_t tearing_{};
     SemaphoreHandle_t transferred_{};
-    // The ISR writes transfer_end_us_ before it signals transferred_.
-    int64_t transfer_end_us_{};
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
-    // Only short intervals are measured, so subtraction handles timer wrap. The ISR
-    // publishes the period, then the edge; waiting on the semaphore orders both.
-    std::atomic<uint32_t> tearing_period_us_{};
     std::atomic<uint32_t> tearing_edge_us_{};
     std::atomic<bool> tearing_seen_{};
-    int64_t submit_started_us_{};
-    PanelStats stats_{};
-    // The window SendStagedWindow has just sent; valid until the next one, under lock_.
-    bool window_synced_{};
-    uint32_t window_edge_us_{};
     std::array<uint8_t*, 2> dma_strips_{};
     int ui_strip_rows_{};
     // Only the last physical transfer completes a logical window for the adapter.

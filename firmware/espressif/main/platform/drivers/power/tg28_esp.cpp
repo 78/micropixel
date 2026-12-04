@@ -1080,6 +1080,21 @@ esp_err_t Tg28Esp::RequestRestart() {
     return WriteRegister(kRegisterPowerControl, static_cast<uint8_t>((value & ~0x03U) | kPowerControlRestart));
 }
 
+esp_err_t Tg28Esp::ReadBatfetAtPowerOff(bool& enabled) const {
+    uint8_t value = 0U;
+    const esp_err_t status = ReadRegister(kRegisterBatfetControl, value);
+    enabled = (value & kBatfetOnWhenPoweredOff) != 0U;
+    return status;
+}
+
+esp_err_t Tg28Esp::SetBatfetAtPowerOff(bool enabled) {
+    const esp_err_t allowed = RequireProtectionOptIn();
+    if (allowed != ESP_OK) {
+        return allowed;
+    }
+    return UpdateRegister(kRegisterBatfetControl, kBatfetOnWhenPoweredOff, enabled ? kBatfetOnWhenPoweredOff : 0U);
+}
+
 esp_err_t Tg28Esp::ReadPowerControl(Tg28EspPowerControl& control) const {
     uint8_t value = 0U;
     const esp_err_t status = ReadRegister(kRegisterPowerControl, value);

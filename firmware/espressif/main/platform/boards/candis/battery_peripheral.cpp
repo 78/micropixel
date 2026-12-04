@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/battery_peripheral.hpp"
 
 #include <cinttypes>
@@ -303,8 +304,7 @@ void BatteryPeripheral::NoteLatchedFaults(uint32_t bits) {
     faults_seen_unplugged_ &= ~bits;
     const uint32_t before = remembered_faults_.fetch_or(bits, std::memory_order_acq_rel);
     if ((before & bits) != bits) {
-        ESP_LOGW(kTag, "charge faults 0x%06" PRIx32 " remembered across the sleep; a current raise stays blocked",
-                 bits);
+        ESP_LOGW(kTag, "charge faults 0x%06" PRIx32 " acknowledged on the PMU; a current raise stays blocked", bits);
     }
 }
 

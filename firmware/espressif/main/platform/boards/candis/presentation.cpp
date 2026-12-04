@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/presentation.hpp"
 
 #include <cinttypes>

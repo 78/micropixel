@@ -76,9 +76,16 @@ class SystemShell final {
     void ApplyBrightness(uint8_t percent);
     void ApplyVolume(uint8_t percent);
     [[nodiscard]] std::expected<void, SystemUiError> ShowShutdown();
+    // The power menu. Its sheet answers through the action queue with kPowerMenuSelection
+    // or kDismissPowerMenu; DismissPowerMenu() takes it down without an answer.
+    [[nodiscard]] std::expected<void, SystemUiError> ShowPowerMenu();
+    void DismissPowerMenu();
     [[nodiscard]] bool NotifyPowerButtonPressed(uint64_t timestamp_us);
     [[nodiscard]] bool PowerButtonPressed() const;
     [[nodiscard]] bool ConsumePowerButtonPressed();
+    [[nodiscard]] bool NotifyPowerLongPress(uint64_t timestamp_us);
+    [[nodiscard]] bool PowerLongPressPending() const;
+    [[nodiscard]] bool ConsumePowerLongPress();
     [[nodiscard]] bool NotifyPowerOffRequested(uint64_t timestamp_us);
     [[nodiscard]] bool PowerOffRequested() const;
     [[nodiscard]] bool ConsumePowerOffRequested();
@@ -100,6 +107,7 @@ class SystemShell final {
 
     static void ReceiveAction(void* context, const SystemUiAction& action);
     void QueuePendingPowerButton();
+    void QueuePendingPowerLongPress();
     void QueuePendingPowerOff();
     void QueuePendingWifiStateChange();
     void QueuePendingBatteryStateChange();
@@ -123,6 +131,9 @@ class SystemShell final {
     std::atomic_bool power_button_pending_{};
     std::atomic_bool power_button_queued_{};
     std::atomic<uint64_t> power_button_timestamp_us_{};
+    std::atomic_bool power_long_press_pending_{};
+    std::atomic_bool power_long_press_queued_{};
+    std::atomic<uint64_t> power_long_press_timestamp_us_{};
     std::atomic_bool power_off_pending_{};
     std::atomic_bool power_off_queued_{};
     std::atomic<uint64_t> power_off_timestamp_us_{};

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/dock.hpp"
 
 #include <array>
@@ -57,10 +58,11 @@ esp_err_t ReadOutputs(void* argument) {
 
 Dock::~Dock() { Stop(); }
 
-esp_err_t Dock::Start(Callbacks callbacks) {
+esp_err_t Dock::Start(Callbacks callbacks, bool probe_first) {
     if (monitor_ != nullptr) {
         return ESP_OK;
     }
+    first_round_pending_.store(false, std::memory_order_release);
     if (bus_ == nullptr) {
         // The Dock bus is routed on the UART0 pads.
         if (uart_is_driver_installed(UART_NUM_0)) {
@@ -103,7 +105,6 @@ esp_err_t Dock::Start(Callbacks callbacks) {
         // low. The lines are read once, at rest, before anything is transmitted.
         const int clock_level = gpio_get_level(board::kDockI2cClock);
         const int data_level = gpio_get_level(board::kDockI2cData);
-        ESP_LOGI(kTag, "expansion bus at rest: SCL=%d SDA=%d", clock_level, data_level);
         if (clock_level == 0 || data_level == 0) {
             ESP_LOGE(kTag,
                      "expansion bus held low: a module on the left or right slot may be unpowered and clamping it");
@@ -111,31 +112,55 @@ esp_err_t Dock::Start(Callbacks callbacks) {
     }
 
     callbacks_ = callbacks;
+    empty_rounds_.store(0U, std::memory_order_release);
     // Answer once synchronously, so that a Dock already on the connector is reported
-    // before the board finishes starting.
-    switch (Probe(board::kDockDescriptorAddress)) {
-        case Answer::kAck:
-            Attach();
-            break;
-        case Answer::kSilent:
-            ESP_LOGI(kTag, "no Dock on the expansion connector; watching 0x%02x", board::kDockDescriptorAddress);
-            break;
-        case Answer::kFault:
-            ESP_LOGW(kTag, "expansion bus not usable yet; watching 0x%02x", board::kDockDescriptorAddress);
-            break;
+    // before the board finishes starting. A caller that restores its screen first leaves
+    // the answer to the monitor's first round.
+    if (probe_first) {
+        switch (Probe(board::kDockDescriptorAddress)) {
+            case Answer::kAck:
+                Attach();
+                break;
+            case Answer::kSilent:
+                ESP_LOGI(kTag, "no Dock on the expansion connector; watching 0x%02x", board::kDockDescriptorAddress);
+                break;
+            case Answer::kFault:
+                ESP_LOGW(kTag, "expansion bus not usable yet; watching 0x%02x", board::kDockDescriptorAddress);
+                break;
+        }
+    } else {
+        first_round_pending_.store(true, std::memory_order_release);
     }
 
     stopped_ = xSemaphoreCreateBinaryStatic(&stopped_storage_);
     ESP_RETURN_ON_FALSE(stopped_ != nullptr, ESP_ERR_NO_MEM, kTag, "create Dock monitor semaphore");
+    first_round_ = xSemaphoreCreateBinaryStatic(&first_round_storage_);
+    if (first_round_ == nullptr) {
+        vSemaphoreDelete(stopped_);
+        stopped_ = nullptr;
+        first_round_pending_.store(false, std::memory_order_release);
+        ESP_LOGE(kTag, "Dock first-round semaphore could not be created");
+        return ESP_ERR_NO_MEM;
+    }
     const BaseType_t created = xTaskCreatePinnedToCore(MonitorEntry, "candis_dock", kMonitorStackBytes, this,
                                                        kMonitorPriority, &monitor_, task_policy::kSystemCore);
     if (created != pdPASS) {
         vSemaphoreDelete(stopped_);
         stopped_ = nullptr;
+        vSemaphoreDelete(first_round_);
+        first_round_ = nullptr;
+        first_round_pending_.store(false, std::memory_order_release);
         ESP_LOGE(kTag, "Dock monitor could not be created");
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+bool Dock::WaitForFirstRound(TickType_t timeout) {
+    if (!first_round_pending_.load(std::memory_order_acquire)) {
+        return true;
+    }
+    return first_round_ != nullptr && xSemaphoreTake(first_round_, timeout) == pdTRUE;
 }
 
 void Dock::StopMonitoring() {
@@ -148,6 +173,12 @@ void Dock::StopMonitoring() {
         vSemaphoreDelete(stopped_);
         stopped_ = nullptr;
     }
+    if (first_round_ != nullptr) {
+        vSemaphoreDelete(first_round_);
+        first_round_ = nullptr;
+    }
+    first_round_pending_.store(false, std::memory_order_release);
+    empty_rounds_.store(0U, std::memory_order_release);
 }
 
 void Dock::Stop() {
@@ -210,15 +241,20 @@ void Dock::MonitorLoop() {
         }
         return faults >= kFaultsBeforeBackoff ? kFaultPeriod : kIdlePeriod;
     };
-    TickType_t period = next_period();
+    // After a Start() that left its probe to the monitor, the first round runs at once;
+    // otherwise Start() already answered for the moment it ran, and the first round waits
+    // a period, so Stop() reaches the task even when the connector stays quiet.
+    TickType_t period =
+        first_round_pending_.load(std::memory_order_acquire) ? 0U : static_cast<TickType_t>(next_period());
     for (;;) {
-        // Start() already answered for the moment it ran, so the first round waits a
-        // period and Stop() reaches the task even when the connector stays quiet.
         if (ulTaskNotifyTake(pdTRUE, period) != 0U) {
             break;
         }
         bool completed = false;
         (void)Poll(&completed);
+        if (first_round_pending_.exchange(false, std::memory_order_acq_rel)) {
+            (void)xSemaphoreGive(first_round_);
+        }
         // A bus that cannot finish a probe is not a connector answer: without the Dock's
         // pull-ups every attempt times out and the driver logs one error per attempt, so the
         // monitor backs off instead of hammering the bus every kIdlePeriod.
@@ -232,6 +268,14 @@ void Dock::MonitorLoop() {
 Dock::Answer Dock::Poll(bool* completed) {
     const bool attached = presence_.load(std::memory_order_acquire) != DockPresence::kAbsent;
     const Answer answer = Probe(board::kDockDescriptorAddress, completed);
+    // A probe that finished and was not answered counts towards an empty connector. One
+    // that was answered does not, and one that did not finish says nothing.
+    if (answer == Answer::kSilent && completed != nullptr && *completed) {
+        const uint8_t rounds = static_cast<uint8_t>(empty_rounds_.load(std::memory_order_acquire) + 1U);
+        empty_rounds_.store(std::min(rounds, kEmptyAnswers), std::memory_order_release);
+    } else {
+        empty_rounds_.store(0U, std::memory_order_release);
+    }
     if (answer == Answer::kFault) {
         // The bus, not the connector, failed: it says nothing about what is attached.
         return answer;
@@ -274,10 +318,6 @@ void Dock::Attach() {
         }
         return;
     }
-    ESP_LOGI(kTag, "descriptor head: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-             image[0], image[1], image[2], image[3], image[4], image[5], image[6], image[7], image[8], image[9],
-             image[10], image[11], image[12], image[13], image[14], image[15]);
-
     DockIdentity identity{};
     DockProbe probe = DockProbe::kIdentified;
     const DockPresence presence = Classify(image, identity, probe);

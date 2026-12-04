@@ -65,6 +65,7 @@ class PcmStreamService final {
         std::atomic<uint32_t> write_position{};
         // Set by WRITE, cleared by the audio task once it posted the event.
         std::atomic<bool> low_water_armed{};
+        std::atomic<bool> output_failed{};
         micropixel_audio_pcm_stream_handle_t handle{};
         device::PcmStreamHandle device_stream{};
         uint16_t channels{};

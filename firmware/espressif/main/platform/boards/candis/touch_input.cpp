@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/touch_input.hpp"
 
 #include <algorithm>
@@ -7,14 +8,12 @@
 
 #include "driver/gpio.h"
 #include "esp_check.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "platform/boards/candis/board_config.hpp"
 #include "platform/gpio/gpio_isr_service.hpp"
-#include "work/background_executor.hpp"
 #include "work/task_policy.hpp"
 
 namespace micropixel::platform::candis {
@@ -24,7 +23,6 @@ constexpr char kTag[] = "candis_touch";
 constexpr uint8_t kProjectPage = 0xd2U;
 constexpr uint8_t kProjectOffset = 0x04U;
 constexpr size_t kProjectBytes = 4U;
-constexpr uint32_t kTraceLineDelayMs = 25U;
 
 esp_lcd_panel_io_handle_t TouchIo(const esp_lcd_touch_handle_t touch) { return touch->io; }
 
@@ -42,7 +40,14 @@ CandisTouchInput::~CandisTouchInput() {
     }
     if (started) {
         // A low-priority barrier runs after the queued reads and their retries.
-        (void)executor_->Invoke(buses::I2cExecutor::Priority::kLow, [](void*) { return ESP_OK; }, nullptr);
+        esp_err_t drained;
+        do {
+            drained = executor_->Invoke(buses::I2cExecutor::Priority::kLow, [](void*) { return ESP_OK; }, nullptr);
+            if (drained == ESP_ERR_NO_MEM) {
+                vTaskDelay(1U);
+            }
+        } while (drained == ESP_ERR_NO_MEM);
+        ESP_ERROR_CHECK(drained);
     }
     if (recovery_timer_ != nullptr) {
         // A read already running at shutdown may have rearmed the timer.
@@ -177,7 +182,6 @@ esp_err_t CandisTouchInput::SleepOnWorker(void* context) {
         }
         contact = {};
     }
-    input.trace_multitouch_ = false;
     return esp_lcd_touch_enter_sleep(input.touch_);
 }
 
@@ -193,7 +197,7 @@ esp_err_t CandisTouchInput::WakeOnWorker(void* context) {
     if (status != ESP_OK) {
         input.state_.store(State::kSleeping, std::memory_order_release);
     } else if (gpio_get_level(board::kTouchInterrupt) == 0 && !input.work_pending_.exchange(true)) {
-        input.Process(true);
+        input.Process();
     }
     return status;
 }
@@ -210,7 +214,6 @@ void IRAM_ATTR CandisTouchInput::InterruptEntry(void* argument) {
     }
     (void)input.interrupts_.fetch_add(1U, std::memory_order_relaxed);
     input.dropped_edge_retries_.store(0U, std::memory_order_relaxed);
-    input.interrupt_us_.store(static_cast<uint32_t>(esp_timer_get_time()), std::memory_order_relaxed);
     if (input.executor_ == nullptr || input.work_pending_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -237,7 +240,7 @@ void IRAM_ATTR CandisTouchInput::InterruptEntry(void* argument) {
 esp_err_t CandisTouchInput::ProcessEntry(void* context) {
     auto& input = *static_cast<CandisTouchInput*>(context);
     if (input.state_.load(std::memory_order_acquire) == State::kAwake) {
-        input.Process(false);
+        input.Process();
     }
     return ESP_OK;
 }
@@ -245,7 +248,7 @@ esp_err_t CandisTouchInput::ProcessEntry(void* context) {
 esp_err_t CandisTouchInput::RecoveryEntry(void* context) {
     auto& input = *static_cast<CandisTouchInput*>(context);
     if (input.state_.load(std::memory_order_acquire) == State::kAwake) {
-        input.Process(true);
+        input.Process();
     }
     return ESP_OK;
 }
@@ -291,20 +294,14 @@ void CandisTouchInput::RearmRecoveryTimer() {
     }
 }
 
-void CandisTouchInput::Process(bool recovery) {
+void CandisTouchInput::Process() {
     uint32_t observed = 0U;
     ReadResult result = ReadResult::kNotReady;
-    if (!recovery) {
-        const uint32_t delay =
-            static_cast<uint32_t>(esp_timer_get_time()) - interrupt_us_.load(std::memory_order_relaxed);
-        irq_delay_max_us_ = std::max(irq_delay_max_us_, delay);
-    }
     for (uint32_t pass = 0U; pass < kMaxReportsPerPass; ++pass) {
         // Only a read started after an edge can consume the report it announced.
         observed = interrupts_.load(std::memory_order_acquire);
-        result = ReadOne(recovery);
+        result = ReadOne();
         if (interrupts_.load(std::memory_order_acquire) != observed) {
-            recovery = false;
             continue;
         }
         // INT can stay low after a successful ACK. A new edge, rather than the
@@ -350,14 +347,11 @@ void CandisTouchInput::Process(bool recovery) {
     }
 }
 
-CandisTouchInput::ReadResult CandisTouchInput::ReadOne(bool recovery) {
+CandisTouchInput::ReadResult CandisTouchInput::ReadOne() {
     const int64_t timestamp_us = esp_timer_get_time();
     if (legacy_protocol_) {
         return ApplyDriverReport(timestamp_us);
     }
-    const uint32_t interrupt_flag =
-        (gpio_get_level(board::kTouchInterrupt) == 0 ? static_cast<uint32_t>(kTraceInterruptLow) : 0U) |
-        (recovery ? static_cast<uint32_t>(kTraceRecovery) : 0U);
     Report report{};
     const uint8_t address[] = {0x00U};
     esp_err_t status = esp_lcd_panel_io_tx_param(TouchIo(touch_), kReportPage, address, sizeof(address));
@@ -365,37 +359,24 @@ CandisTouchInput::ReadResult CandisTouchInput::ReadOne(bool recovery) {
         status = esp_lcd_panel_io_rx_param(TouchIo(touch_), -1, report.data(), report.size());
     }
     if (status != ESP_OK) {
-        RecordTrace(report, interrupt_flag | kTraceReadError);
         return ReadResult::kBusError;
     }
     const touch_report::Kind kind = touch_report::Classify(report.data());
     if (!touch_report::ShouldAcknowledge(kind)) {
-        RecordTrace(report, interrupt_flag | (kind == touch_report::Kind::kEcho ? kTraceAckEcho : kTraceIdle));
         return ReadResult::kNotReady;
     }
     const uint8_t acknowledge[] = {0x00U, touch_report::kAcknowledge};
     if (esp_lcd_panel_io_tx_param(TouchIo(touch_), kReportPage, acknowledge, sizeof(acknowledge)) != ESP_OK) {
-        RecordTrace(report, interrupt_flag | kTraceReadError);
         return ReadResult::kBusError;
     }
     if (kind == touch_report::Kind::kMalformed) {
-        RecordTrace(report, interrupt_flag | kTraceMalformed);
-        RequestTraceDump(timestamp_us);
         return ReadResult::kConsumed;
     }
-    const bool completed_multitouch = ApplyReport(report, timestamp_us, recovery);
-    RecordTrace(report, interrupt_flag);
-    if (completed_multitouch) {
-        RequestTraceDump(timestamp_us);
-    }
+    ApplyReport(report, timestamp_us);
     return ReadResult::kConsumed;
 }
 
-bool CandisTouchInput::ApplyReport(const Report& report, int64_t timestamp_us, bool recovery) {
-    uint32_t active = 0U;
-    for (const Contact& contact : contacts_) {
-        active += contact.active ? 1U : 0U;
-    }
+void CandisTouchInput::ApplyReport(const Report& report, int64_t timestamp_us) {
     const uint8_t count = touch_report::FingerCount(report.data());
     for (uint8_t index = 0U; index < count; ++index) {
         const touch_report::Finger finger = touch_report::FingerAt(report.data(), index);
@@ -405,30 +386,9 @@ bool CandisTouchInput::ApplyReport(const Report& report, int64_t timestamp_us, b
         Contact& contact = contacts_[id];
         if (finger.state == touch_report::FingerState::kContact) {
             if (!contact.active) {
-                ++active;
-                contact = {.active = true,
-                           .x = x,
-                           .y = y,
-                           .start_x = x,
-                           .start_y = y,
-                           .down_us = timestamp_us,
-                           .previous_up_us = last_single_up_us_,
-                           .last_report_us = timestamp_us,
-                           .reports = 1U,
-                           .recovered_reports = recovery ? 1U : 0U};
+                contact = {.active = true, .x = x, .y = y};
                 Emit(id, x, y, device::TouchPhase::kDown, timestamp_us);
             } else {
-                const auto gap =
-                    static_cast<uint32_t>(std::min<int64_t>(timestamp_us - contact.last_report_us, UINT32_MAX));
-                if (gap > kGapTraceUs) {
-                    // The reads around the pause are what tells a still finger from a
-                    // report that never arrived or could not be read.
-                    RequestTraceDump(timestamp_us);
-                }
-                contact.max_report_gap_us = std::max(contact.max_report_gap_us, gap);
-                contact.last_report_us = timestamp_us;
-                ++contact.reports;
-                contact.recovered_reports += recovery ? 1U : 0U;
                 if (x != contact.x || y != contact.y) {
                     Emit(id, x, y, device::TouchPhase::kMove, timestamp_us);
                     contact.x = x;
@@ -437,25 +397,9 @@ bool CandisTouchInput::ApplyReport(const Report& report, int64_t timestamp_us, b
             }
         } else if (finger.state == touch_report::FingerState::kLift && contact.active) {
             Emit(id, contact.x, contact.y, device::TouchPhase::kUp, timestamp_us);
-            if (active == 1U && !trace_multitouch_) {
-                RequestSwipeTrace(id, contact, timestamp_us);
-                last_single_up_us_ = timestamp_us;
-            }
             contact = {};
-            --active;
         }
     }
-    // A finger absent from this report keeps its state: the controller reports events,
-    // and a finger that has not moved since the last report has no record here.
-    if (active >= 2U) {
-        trace_multitouch_ = true;
-    }
-    const bool completed_multitouch = active == 0U && trace_multitouch_;
-    if (completed_multitouch) {
-        trace_multitouch_ = false;
-        last_single_up_us_ = 0;
-    }
-    return completed_multitouch;
 }
 
 CandisTouchInput::ReadResult CandisTouchInput::ApplyDriverReport(int64_t timestamp_us) {
@@ -544,10 +488,7 @@ void CandisTouchInput::DispatchLoop() {
                     }
                 }
             } else if (have_sample) {
-                const int64_t started_us = esp_timer_get_time();
                 Deliver(sample);
-                RecordDispatchTiming(static_cast<uint32_t>(static_cast<uint64_t>(started_us) - sample.timestamp_us),
-                                     static_cast<uint32_t>(esp_timer_get_time() - started_us));
                 last_dispatched[sample.id] = sample;
             } else {
                 break;
@@ -564,50 +505,6 @@ void CandisTouchInput::Deliver(const device::TouchSample& sample) {
     if (sink != nullptr) {
         (void)sink(context, sample);
     }
-}
-
-void CandisTouchInput::RecordDispatchTiming(uint32_t queue_us, uint32_t sink_us, bool injected) {
-    constexpr uint32_t kTimingWindow = 64U;
-    constexpr uint32_t kFrameBudgetUs = 16667U;
-    DispatchTiming completed{};
-    portENTER_CRITICAL(&sink_lock_);
-    auto& timing = dispatch_timing_[injected ? 1U : 0U];
-    ++timing.samples;
-    timing.queue_total_us += queue_us;
-    timing.sink_total_us += sink_us;
-    timing.queue_max_us = std::max(timing.queue_max_us, queue_us);
-    timing.sink_max_us = std::max(timing.sink_max_us, sink_us);
-    timing.queue_over_16ms += queue_us > kFrameBudgetUs ? 1U : 0U;
-    timing.sink_over_16ms += sink_us > kFrameBudgetUs ? 1U : 0U;
-    if (timing.samples >= kTimingWindow) {
-        completed = timing;
-        completed.injected = injected;
-        timing = {};
-    }
-    portEXIT_CRITICAL(&sink_lock_);
-    auto* background = background_.load(std::memory_order_acquire);
-    if (completed.samples != 0U && background != nullptr) {
-        auto* trace =
-            static_cast<DispatchTiming*>(heap_caps_malloc(sizeof(DispatchTiming), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (trace != nullptr) {
-            *trace = completed;
-            if (!background->Submit(EmitDispatchTiming, trace)) {
-                heap_caps_free(trace);
-            }
-        }
-    }
-}
-
-void CandisTouchInput::EmitDispatchTiming(void* context) {
-    auto* timing = static_cast<DispatchTiming*>(context);
-    ESP_LOGI(kTag,
-             "dispatch %s n=%" PRIu32 " queue_avg=%" PRIu32 " us queue_max=%" PRIu32 " us queue_over16=%" PRIu32
-             " sink_avg=%" PRIu32 " us sink_max=%" PRIu32 " us sink_over16=%" PRIu32,
-             timing->injected ? "sdk" : "physical", timing->samples,
-             static_cast<uint32_t>(timing->queue_total_us / timing->samples), timing->queue_max_us,
-             timing->queue_over_16ms, static_cast<uint32_t>(timing->sink_total_us / timing->samples),
-             timing->sink_max_us, timing->sink_over_16ms);
-    heap_caps_free(timing);
 }
 
 void CandisTouchInput::StopDispatch() {
@@ -651,113 +548,12 @@ void CandisTouchInput::UnbindTouchSink(void* context) {
 }
 
 bool CandisTouchInput::InjectTouch(const device::TouchSample& sample) {
-    if (touch_ == nullptr || sample.x < 0 || sample.y < 0 || sample.x >= width_ || sample.y >= height_ ||
+    if (sample.x < 0 || sample.y < 0 || sample.x >= width_ || sample.y >= height_ ||
         sample.pressure_per_mille > 1000U) {
         return false;
     }
-    device::TouchSample injected = sample;
-    injected.id &= 0x0fU;
-    injected.pressure_per_mille = 1000U;
-    const int64_t started_us = esp_timer_get_time();
-    Deliver(injected);
-    RecordDispatchTiming(0U, static_cast<uint32_t>(esp_timer_get_time() - started_us), true);
+    Deliver(sample);
     return true;
-}
-
-void CandisTouchInput::RecordTrace(const Report& report, uint32_t flags) {
-    uint16_t active_ids = 0U;
-    for (size_t id = 0U; id < contacts_.size(); ++id) {
-        if (contacts_[id].active) {
-            active_ids |= static_cast<uint16_t>(1U << id);
-        }
-    }
-    portENTER_CRITICAL(&sink_lock_);
-    TouchTraceRecord& record = trace_[trace_head_];
-    record = {.timestamp_us = esp_timer_get_time(), .flags = flags, .active_ids = active_ids, .report = report};
-    trace_head_ = (trace_head_ + 1U) % kTraceRecords;
-    trace_size_ = std::min<uint32_t>(trace_size_ + 1U, static_cast<uint32_t>(kTraceRecords));
-    portEXIT_CRITICAL(&sink_lock_);
-}
-
-void CandisTouchInput::RequestTraceDump(int64_t now_us) {
-    auto* background = background_.load(std::memory_order_acquire);
-    if (background == nullptr || now_us - last_dump_us_ < kTraceMinimumGapUs) {
-        return;
-    }
-    last_dump_us_ = now_us;
-    auto* snapshot =
-        static_cast<TraceSnapshot*>(heap_caps_calloc(1U, sizeof(TraceSnapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (snapshot == nullptr) {
-        return;
-    }
-    portENTER_CRITICAL(&sink_lock_);
-    snapshot->count = trace_size_;
-    const uint32_t first = (trace_head_ + kTraceRecords - trace_size_) % kTraceRecords;
-    for (uint32_t index = 0U; index < trace_size_; ++index) {
-        snapshot->records[index] = trace_[(first + index) % kTraceRecords];
-    }
-    portEXIT_CRITICAL(&sink_lock_);
-    if (!background->Submit(EmitTrace, snapshot)) {
-        heap_caps_free(snapshot);
-    }
-}
-
-void CandisTouchInput::RequestSwipeTrace(uint8_t id, const Contact& contact, int64_t up_us) {
-    constexpr int64_t kMaxSwipeUs = 700000;
-    constexpr int64_t kMinTraceIntervalUs = 750000;
-    constexpr int64_t kFollowUpWindowUs = 250000;
-    constexpr int32_t kMinTravelPixels = 8;
-    const bool follow_up = contact.previous_up_us != 0 && contact.down_us - contact.previous_up_us < kFollowUpWindowUs;
-    auto* background = background_.load(std::memory_order_acquire);
-    if (background == nullptr || (!follow_up && up_us - last_swipe_trace_us_ < kMinTraceIntervalUs) ||
-        up_us - contact.down_us > kMaxSwipeUs ||
-        (std::abs(contact.x - contact.start_x) < kMinTravelPixels &&
-         std::abs(contact.y - contact.start_y) < kMinTravelPixels)) {
-        return;
-    }
-    auto* trace = static_cast<SwipeTrace*>(heap_caps_malloc(sizeof(SwipeTrace), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (trace != nullptr) {
-        *trace = {.contact = contact, .up_us = up_us, .irq_delay_max_us = irq_delay_max_us_, .id = id};
-        if (background->Submit(EmitSwipeTrace, trace)) {
-            last_swipe_trace_us_ = up_us;
-            irq_delay_max_us_ = 0U;
-        } else {
-            heap_caps_free(trace);
-        }
-    }
-}
-
-void CandisTouchInput::EmitSwipeTrace(void* context) {
-    auto* trace = static_cast<SwipeTrace*>(context);
-    const Contact& contact = trace->contact;
-    const int64_t press_gap_us = contact.previous_up_us == 0 ? -1 : contact.down_us - contact.previous_up_us;
-    ESP_LOGI(kTag,
-             "swipe id=%u from=%" PRId32 ",%" PRId32 " to=%" PRId32 ",%" PRId32 " duration=%" PRIi64
-             " us reports=%" PRIu32 " max_gap=%" PRIu32 " us lift_gap=%" PRIi64 " us recovered=%" PRIu32
-             " irq_delay=%" PRIu32 " us press_gap=%" PRIi64 " us",
-             trace->id, contact.start_x, contact.start_y, contact.x, contact.y, trace->up_us - contact.down_us,
-             contact.reports, contact.max_report_gap_us, trace->up_us - contact.last_report_us,
-             contact.recovered_reports, trace->irq_delay_max_us, press_gap_us);
-    heap_caps_free(trace);
-}
-
-void CandisTouchInput::EmitTrace(void* context) {
-    auto* snapshot = static_cast<TraceSnapshot*>(context);
-    const int64_t origin = snapshot->count != 0U ? snapshot->records[0].timestamp_us : 0;
-    ESP_LOGI(kTag, "touch trace: %u reports", snapshot->count);
-    for (uint32_t index = 0U; index < snapshot->count; ++index) {
-        const TouchTraceRecord& record = snapshot->records[index];
-        const auto& report = record.report;
-        ESP_LOGI(kTag,
-                 "  +%8" PRIi64 " us int=%u f=%02" PRIx32
-                 " %02x %02x %02x %02x %02x %02x %02x | %02x %02x %02x %02x %02x"
-                 " | %02x %02x %02x active=%04" PRIx16,
-                 record.timestamp_us - origin, (record.flags & kTraceInterruptLow) != 0U ? 1U : 0U, record.flags,
-                 report[0], report[1], report[2], report[3], report[4], report[5], report[6], report[7], report[8],
-                 report[9], report[10], report[11], report[12], report[13], report[14], record.active_ids);
-        vTaskDelay(pdMS_TO_TICKS(kTraceLineDelayMs));
-    }
-    heap_caps_free(snapshot);
 }
 
 }  // namespace micropixel::platform::candis

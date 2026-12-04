@@ -1,12 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/platform.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <optional>
 
 #include "driver/i2c_master.h"
-#include "esp_app_desc.h"
 #include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -33,6 +38,7 @@
 #include "platform/boards/candis/display/display_pipeline.hpp"
 #include "platform/boards/candis/dock.hpp"
 #include "platform/boards/candis/haptic_actuator.hpp"
+#include "platform/boards/candis/http3_stop.hpp"
 #include "platform/boards/candis/i2s_audio_sink.hpp"
 #include "platform/boards/candis/platform_state.hpp"
 #include "platform/boards/candis/pmic.hpp"
@@ -67,26 +73,28 @@ constexpr uint16_t kSystemPulsePerMille = 1000U;
 // A Dock device that failed its bring-up is retried every this many monitor rounds while
 // the Dock keeps answering (the monitor's present period is a few hundred ms).
 constexpr uint8_t kDockRetryPeriods = 8U;
+// How long a wake waits for the Dock monitor's first round. Done in parallel with the
+// panel it takes about as long as the panel; the bound only matters when it does not.
+constexpr uint32_t kDockWakeRoundTimeoutMs = 1500U;
+// After that round, a Dock that answers is waited for until its devices have their answer
+// for this connection. The bound covers one shortened retry round: the monitor's present
+// period plus the BMI270's setup.
+constexpr uint32_t kDockWakeDevicesTimeoutMs = 1600U;
+// A Dock that only slept with the board and did not answer that round gets the monitor's
+// next ones: a probe or a descriptor read that did not finish says nothing about the
+// connector, and two finished rounds that nobody answers say it is empty.
+constexpr uint32_t kDockWakeAttachTimeoutMs = 600U;
+constexpr uint32_t kDockWakeWaitStepMs = 50U;
 
 namespace board_detail = candis::detail;
 
-// RTC memory records the last step across a CPU reset while the panel and CDC are offline.
-struct WakeTrace final {
-    uint32_t magic{};
-    uint32_t step{};
-    int64_t at_us{};
-    // Filled as soon as esp_light_sleep_start() returns, before anything is restored.
-    uint32_t causes{};
-    uint32_t connected_standby{};
-    uint64_t slept_ms{};
-};
-
-constexpr uint32_t kWakeTraceMagic = 0x57414b45U;  // 'WAKE'
-// RTC_NOINIT_ATTR: .bss is zeroed by the C runtime on every boot, which would erase the
-// breadcrumb exactly when it is needed. This section keeps its contents across a reset.
-RTC_NOINIT_ATTR WakeTrace gWakeTrace;
 namespace board = candis::board;
 using candis::Rail;
+
+// Stage 0 of the RTC watchdog resets the system this long after its last feed. The first
+// value covers the wake itself, on both sleep paths; the second the restore that follows it.
+constexpr uint32_t kWakeSeconds = 3U;
+constexpr uint32_t kWakeRestoreSeconds = 8U;
 
 // The console has no panic output on this board, so the reason a run started is the only
 // hint that an earlier one ended badly: a brown-out while a Dock was mated, or a panic.
@@ -126,18 +134,6 @@ const char* ResetReasonName(esp_reset_reason_t reason) {
         default:
             return "unknown";
     }
-}
-
-// The image builder embeds the ELF digest in the application descriptor.
-void LogFirmwareIdentity() {
-    constexpr char kHex[] = "0123456789abcdef";
-    const auto& digest = esp_app_get_description()->app_elf_sha256;
-    char text[sizeof(digest) * 2U + 1U]{};
-    for (size_t i = 0; i < sizeof(digest); ++i) {
-        text[2U * i] = kHex[digest[i] >> 4U];
-        text[2U * i + 1U] = kHex[digest[i] & 0x0fU];
-    }
-    ESP_LOGI(board_detail::kTag, "running ELF SHA256: %s", text);
 }
 
 esp_err_t InitializeSharedI2c(i2c_master_bus_handle_t& bus) {
@@ -276,17 +272,24 @@ class CandisBoard final : public Board, public device::Power {
           graphics_(lvgl::MakeGuestGraphicsOperations(graphics_context_)),
           presentation_(display_pipeline_, state_.guest_graphics),
           system_ui_(state_.ui, presentation_) {
-        (void)candis::BeginUsbCdcEarlyLogCapture();
         state_.guest_graphics.SetPresentationHooks(state_.ui.GuestFrameHooks());
     }
 
     [[nodiscard]] esp_err_t Initialize(BoardContext& context) override;
     void BindBackgroundExecutor(work::BackgroundExecutor& executor) override;
 
-    // A short press of PWRON reaches the Host through here as a power-button click: the
-    // Host decides whether it puts a running board to sleep or wakes a sleeping one.
+    // A click of PWRON, pressed and released before the long-press level, reaches the Host
+    // through here as a power-button click: the Host puts a running board to sleep. The PMU
+    // reports the press and the release as separate edges, so the click is complete when it
+    // arrives and no press is still under the finger.
     void SetPowerButtonSink(device::PowerButtonSink sink, void* context) override {
         power_key_.SetShortPressSink(sink, context);
+    }
+
+    // PWRON held for the PMU's interrupt level (1.5 s) while awake: the Host shows its
+    // power menu.
+    void SetPowerLongPressSink(device::PowerButtonSink sink, void* context) override {
+        power_key_.SetLongPressSink(sink, context);
     }
 
     // PWRON is the sleep/wake key, not a power-off key. A six-second hold switches the
@@ -303,9 +306,20 @@ class CandisBoard final : public Board, public device::Power {
         return device::IdlePowerAction::kSleep;
     }
 
+    // PWRON reports its edges from the PMU, and the key logic keeps the press that woke the
+    // board apart from the next one, so a click during the wake fade is a request of its
+    // own: a second tap puts the board back to sleep.
+    [[nodiscard]] bool AcceptsPowerClickWhileWaking() const override { return true; }
+
     [[nodiscard]] std::expected<void, device::PowerError> EnterLowPower() override;
 
+    void PrepareForShutdown() override {
+        if (codec_present_) {
+            audio_output_.HoldAmplifiersOff();
+        }
+    }
     [[noreturn]] void PowerOff() override;
+    [[noreturn]] void EnterTransportMode() override;
 
    private:
     // Screen and Dock power sequencing is shared by both standby modes.
@@ -325,7 +339,10 @@ class CandisBoard final : public Board, public device::Power {
     // The Dock is not announced by a pin: the expansion monitor watches its descriptor
     // address and calls back when a Dock arrives or leaves. The devices behind the
     // connector are brought up and taken down with it.
-    void StartDock();
+    // Starts the Dock monitor; false when it could not be started. With `probe_first`
+    // false the monitor answers for the connector on its own task, and the caller waits
+    // for that round with dock_.WaitForFirstRound() when it needs the Dock up.
+    [[nodiscard]] bool StartDock(bool probe_first = true);
     void BringDockUp(candis::DockPresence presence, const candis::DockIdentity& identity);
     void TakeDockDown();
     // One full-strength pulse when a module seats on a slot, so an attachment is felt.
@@ -383,14 +400,25 @@ class CandisBoard final : public Board, public device::Power {
     // The slot reached a final answer for this connection: a bound card, or an empty or
     // refused medium. Only a transient failure leaves it unset, and only that is retried.
     bool card_settled_{};
-    uint8_t dock_retry_ticks_{};
+    // The monitor's retry back-off, counted in its poll rounds. The wake path shortens it
+    // from the board's task, so it is atomic.
+    std::atomic<uint8_t> dock_retry_ticks_{0};
+    // The connected Dock's devices have their answer for this connection: the IMU is up and
+    // the card slot is bound, empty or refused. Written where the devices are brought up,
+    // on the monitor's task, and read by the wake path.
+    std::atomic<bool> dock_devices_ready_{false};
+    // The Dock had its devices up when the board went to sleep: a wake waits for it to
+    // answer again before it decides that none is there.
+    std::atomic<bool> dock_expected_{false};
     // The card slot finished every transaction at the last TakeDockDown(). While it did
     // not, the expansion rail stays up: cutting it would be a powered card pull mid-write.
     bool card_drained_{true};
     // The expansion monitor is running (it is stopped for a sleep and restarted after it).
     bool dock_started_{};
     // The Dock is being re-adopted after a sleep: no attach pulses for what never left.
-    bool wake_reattach_{};
+    // Set for a Start() that re-adopts a Dock which only slept with the board: its
+    // arrival is not announced. Read on the monitor's task, so it is atomic.
+    std::atomic<bool> wake_reattach_{false};
     // Posted through the background executor so a wake is not held up by the Dock.
     work::BackgroundExecutor* background_{};
     StaticSemaphore_t restore_done_storage_{};
@@ -406,14 +434,10 @@ esp_err_t CandisBoard::Initialize(BoardContext& context) {
     ESP_RETURN_ON_FALSE(memory::IsInternalObject(*this) && memory::IsInternalObject(transport_) &&
                             memory::IsInternalObject(display_pipeline_) && memory::IsInternalObject(touch_input_),
                         ESP_ERR_INVALID_STATE, board_detail::kTag, "board control objects left internal RAM");
-    LogFirmwareIdentity();
 
     ESP_RETURN_ON_ERROR(InitializeSharedI2c(i2c_bus_), board_detail::kTag, "open main I2C bus");
     ESP_RETURN_ON_ERROR(i2c_executor_.Initialize(), board_detail::kTag, "start shared I2C executor");
     ESP_RETURN_ON_ERROR(power_.Attach(i2c_bus_, i2c_executor_), board_detail::kTag, "attach TG28 PMU");
-    // One read-only view of the PMU as the firmware found it, before any rail moves. It
-    // shows what the previous firmware left on; the next line switches that off again.
-    power_.LogDiagnostics();
     ESP_RETURN_ON_ERROR(power_.RestoreOutputDefaults(), board_detail::kTag, "restore PMU output enables");
     // No timer or interrupt reaches the PMU yet, so the calling task may use the chip
     // directly, as Attach() did.
@@ -457,36 +481,23 @@ esp_err_t CandisBoard::InitializePeripherals(BoardContext& context) {
     if (!motor_ready_) {
         ESP_LOGW(board_detail::kTag, "vibration motor unavailable: %s", esp_err_to_name(motor));
     }
-    StartDock();
+    // A Dock on the connector is reported before the boot goes on; a failure is logged
+    // and leaves the Dock's channels behind "not found".
+    (void)StartDock();
 
     ESP_RETURN_ON_ERROR(
         state_.development_display.Start(touch_input_, state_.local_control, board_detail::kWidth,
                                          board_detail::kHeight, transports::DevelopmentCaptureHook::For(presentation_)),
         board_detail::kTag, "start USB screen capture and local control");
-    ESP_LOGI(board_detail::kTag, "self-test: display=ST7801N touch=%s rtc=%s codec=%s dock=%s imu=%s motor=%s card=%s",
+    ESP_LOGI(board_detail::kTag,
+             "board peripherals: display=ST7801N touch=%s rtc=%s codec=%s dock=%s imu=%s motor=%s card=%s",
              touch_input_.protocol(), rtc_clock_.available() ? "ready" : "unavailable",
              codec_present_ ? "acknowledged" : "absent", DescribeDock(), DescribeInertial(),
              motor_ready_ ? "ready" : "unavailable", card_state_);
     // Logged here rather than at entry: the USB console comes up a few seconds into the
     // boot and the earliest records of a fresh session can be lost.
     ESP_LOGI(board_detail::kTag, "reset reason: %s", ResetReasonName(esp_reset_reason()));
-    if (gWakeTrace.magic == kWakeTraceMagic) {
-        // Step 11 is the end of the restore: reaching it means this half of the cycle did
-        // finish, so the earlier run ended somewhere after it.
-        if (gWakeTrace.step < 11U) {
-            ESP_LOGW(board_detail::kTag,
-                     "the previous low-power cycle did not complete: last wake step %" PRIu32 " at %" PRId64
-                     " us; slept %" PRIu64 " ms, wake causes 0x%08" PRIx32,
-                     gWakeTrace.step, gWakeTrace.at_us, gWakeTrace.slept_ms, gWakeTrace.causes);
-        } else {
-            ESP_LOGI(board_detail::kTag, "the previous wake path completed at %" PRId64 " us", gWakeTrace.at_us);
-        }
-        gWakeTrace.magic = 0U;
-    }
-    // Snapshot the clock tree as the boot path left it; every standby restore is
-    // compared against this.
     boot_clocks_ = candis::ReadSleepClockState();
-    candis::LogSleepClockState("boot", boot_clocks_);
     return Register(context);
 }
 
@@ -524,20 +535,22 @@ esp_err_t CandisBoard::InitializeHmi() {
     return esp_lv_adapter_start();
 }
 
-void CandisBoard::StartDock() {
+bool CandisBoard::StartDock(bool probe_first) {
     // A Dock on the connector is reported before Start() returns, so its devices are up
-    // before the Host publishes them.
+    // before the Host publishes them, unless the caller leaves that answer to the
+    // monitor's first round and waits for it instead.
     const candis::Dock::Callbacks callbacks{.dock_changed = DockChanged,
                                             .module_changed = ModuleChanged,
                                             .dock_still_present = DockStillPresent,
                                             .context = this};
-    const esp_err_t status = dock_.Start(callbacks);
+    const esp_err_t status = dock_.Start(callbacks, probe_first);
     if (status != ESP_OK) {
         // The rest of the board is unaffected: the Dock's channels stay behind "not found".
         ESP_LOGE(board_detail::kTag, "expansion connector monitor unavailable: %s", esp_err_to_name(status));
-        return;
+        return false;
     }
     dock_started_ = true;
+    return true;
 }
 
 void CandisBoard::DockChanged(void* context, candis::DockPresence presence, const candis::DockIdentity& identity) {
@@ -569,15 +582,15 @@ void CandisBoard::DockStillPresent(void* context) {
     if (board.imu_ready_ && board.card_settled_) {
         return;
     }
-    if (++board.dock_retry_ticks_ < kDockRetryPeriods) {
+    if (board.dock_retry_ticks_.fetch_add(1U) + 1U < kDockRetryPeriods) {
         return;
     }
-    board.dock_retry_ticks_ = 0U;
+    board.dock_retry_ticks_.store(0U);
     board.BringDockUp(presence, board.dock_.identity());
 }
 
 void CandisBoard::ModuleSeated(uint8_t address) {
-    if (!motor_ready_ || wake_reattach_) {
+    if (!motor_ready_ || wake_reattach_.load(std::memory_order_acquire)) {
         return;
     }
     const int32_t pulse = haptics_.Play(haptics::TimedHapticsPeripheral::kChannel, kSystemPulsePerMille, 120U);
@@ -599,7 +612,7 @@ void CandisBoard::BringDockUp(candis::DockPresence presence, const candis::DockI
         ESP_LOGI(board_detail::kTag, "bringing the Dock's devices up: %s", candis::Dock::Describe(presence));
         // The Dock is announced once per connection, on the first attempt, whatever the
         // outcome of the devices: a retry that succeeds later is not an arrival.
-        if (motor_ready_ && !wake_reattach_) {
+        if (motor_ready_ && !wake_reattach_.load(std::memory_order_acquire)) {
             // A short pulse when the Dock is ready; it is also the only motor activity
             // before an App asks for haptics. A Dock that only slept with the board is not
             // announced again.
@@ -618,11 +631,6 @@ void CandisBoard::BringDockUp(candis::DockPresence presence, const candis::DockI
                      esp_err_to_name(inertial));
         } else {
             imu_ready_ = true;
-            if (!wake_reattach_) {
-                // The startup sample is a boot diagnostic; a Dock that only slept with the
-                // board does not need it and it costs four I2C round trips on the wake path.
-                sensors_.LogStartupSample();
-            }
         }
     }
     // The card rides the expansion switch the Dock monitor keeps raised. The outcomes are
@@ -652,6 +660,7 @@ void CandisBoard::BringDockUp(candis::DockPresence presence, const candis::DockI
         }
     }
     dock_devices_up_ = imu_ready_ || card_ready_ || card_settled_;
+    dock_devices_ready_.store(imu_ready_ && card_settled_, std::memory_order_release);
     // The battery sits on the Dock; its presence changes with the connector, and the
     // supply state may have moved while the contacts were apart.
     battery_.RefreshSoon();
@@ -665,7 +674,11 @@ void CandisBoard::BringDockUp(candis::DockPresence presence, const candis::DockI
 void CandisBoard::TakeDockDown() {
     const bool had_devices = dock_devices_up_;
     dock_devices_up_ = false;
-    dock_retry_ticks_ = 0U;
+    dock_retry_ticks_.store(0U);
+    dock_devices_ready_.store(false, std::memory_order_release);
+    // Called once more when the board goes to sleep, with the Dock down already, so that a
+    // Dock pulled before the sleep leaves this false.
+    dock_expected_.store(had_devices, std::memory_order_release);
     dock_name_.fill('\0');
     imu_ready_ = imu_attempted_ = false;
     card_ready_ = card_settled_ = false;
@@ -782,20 +795,21 @@ void CandisBoard::BindBackgroundExecutor(work::BackgroundExecutor& executor) {
     background_ = &executor;
     state_.ui.BindBackgroundExecutor(executor);
     state_.guest_graphics.BindBackgroundExecutor(executor);
-    touch_input_.BindBackgroundExecutor(executor);
     wifi_.BindBackgroundExecutor(executor);
 }
 
-std::expected<void, device::PowerError> CandisBoard::EnterLowPower() { return SleepCycle(); }
-
-namespace {
-// Called from the wake path, where nothing can be logged; the value is printed by the
-// next boot if the wake does not complete.
-void WakeStep(uint32_t step) {
-    gWakeTrace.step = step;
-    gWakeTrace.at_us = esp_timer_get_time();
+std::expected<void, device::PowerError> CandisBoard::EnterLowPower() {
+#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+    std::unique_lock guard(candis::Http3StopMutex(), std::defer_lock);
+    if (!guard.try_lock_for(std::chrono::seconds(3))) {
+        ESP_LOGW(board_detail::kTag, "sleep deferred: HTTP/3 stop acknowledgment pending");
+        return std::unexpected(device::PowerError::kSleepRejected);
+    }
+#endif
+    return SleepCycle();
 }
 
+namespace {
 // esp_light_sleep_start() arms the RTC watchdog itself, with a one second timeout, unless the
 // watchdog is already enabled; an enabled one it leaves alone. The wake on this board can
 // take longer than one second (PSRAM, the PLLs, the other core), and the watchdog then
@@ -807,14 +821,14 @@ void WakeStep(uint32_t step) {
 // and only runs again from the instant the chip starts to wake. That closes the one gap the
 // post-return arming could not: a hang inside IDF's own PSRAM/clock/other-core restore, before
 // esp_light_sleep_start() ever returns, now resets the chip instead of leaving a black screen.
-void TakeRtcWatchdogBeforeSleep() {
-    // Ticks for the wake itself, from the slow clock in use (the internal RC, ~136 kHz, on
-    // this build). rwdt_ll_config_stage applies the EFUSE stage-0 multiplier itself; the
-    // count is rounded down to a multiple of it so the window is never shorter than asked.
-    constexpr uint32_t kWakeSeconds = 3U;
+//
+// Stage 0 of the RTC watchdog resets the system this long after its last feed. Ticks are slow
+// clock cycles (the internal RC, ~136 kHz, on this build); rwdt_ll_config_stage applies the
+// EFUSE stage-0 multiplier itself, so the count is rounded to its supported resolution.
+void ArmRtcWatchdog(uint32_t seconds) {
     const uint32_t slow_hz = rtc_clk_slow_freq_get_hz();
     const uint32_t multiplier = 2U << REG_GET_FIELD(EFUSE_RD_REPEAT_DATA1_REG, EFUSE_WDT_DELAY_SEL);
-    const uint32_t ticks = kWakeSeconds * slow_hz / multiplier * multiplier;
+    const uint32_t ticks = seconds * slow_hz / multiplier * multiplier;
     wdt_hal_context_t context = RWDT_HAL_CONTEXT_DEFAULT();
     wdt_hal_write_protect_disable(&context);
     wdt_hal_disable(&context);
@@ -828,11 +842,19 @@ void TakeRtcWatchdogBeforeSleep() {
     wdt_hal_write_protect_enable(&context);
 }
 
+bool TakeRtcWatchdogBeforeSleep() {
+    wdt_hal_context_t context = RWDT_HAL_CONTEXT_DEFAULT();
+    if (wdt_hal_is_enabled(&context)) {
+        return false;
+    }
+    ArmRtcWatchdog(kWakeSeconds);
+    return true;
+}
+
 // The chip is awake and esp_light_sleep_start() has returned: the first timeout did its job.
 // Re-fed and stretched for the restore that follows (PSRAM relock, the panel, the Dock's
 // IMU), which is longer than the wake itself.
 void ReleaseRtcWatchdogAfterSleep() {
-    constexpr uint32_t kWakeRestoreSeconds = 8U;
     const uint32_t slow_hz = rtc_clk_slow_freq_get_hz();
     const uint32_t multiplier = 2U << REG_GET_FIELD(EFUSE_RD_REPEAT_DATA1_REG, EFUSE_WDT_DELAY_SEL);
     const uint32_t ticks = kWakeRestoreSeconds * slow_hz / multiplier * multiplier;
@@ -857,11 +879,67 @@ void FinishRtcWatchdogAfterWake() {
     wdt_hal_write_protect_enable(&context);
 }
 
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+// Automatic sleeps use the same bounded wake watchdog as explicit light sleep.
+std::atomic<bool> auto_sleep_watchdog{false};
+std::atomic<bool> auto_sleep_owns_rwdt{false};
+// What the standby actually did, for the line logged at its end: a standby that does not
+// sleep is the one that cannot reach its current.
+std::atomic<uint32_t> auto_sleep_count{0U};
+std::atomic<int64_t> auto_sleep_us{0};
+
+esp_err_t OnAutoSleepEnter(int64_t /*sleep_time_us*/, void* /*argument*/) {
+    if (auto_sleep_watchdog.load(std::memory_order_relaxed)) {
+        auto_sleep_owns_rwdt.store(TakeRtcWatchdogBeforeSleep(), std::memory_order_relaxed);
+    }
+    return ESP_OK;
+}
+
+esp_err_t OnAutoSleepExit(int64_t slept_us, void* /*argument*/) {
+    if (auto_sleep_owns_rwdt.exchange(false, std::memory_order_relaxed)) {
+        FinishRtcWatchdogAfterWake();
+    }
+    if (auto_sleep_watchdog.load(std::memory_order_relaxed)) {
+        // A rejected entry reports the time spent refusing it; that is not a sleep.
+        if (slept_us >= 1000) {
+            auto_sleep_count.fetch_add(1U, std::memory_order_relaxed);
+            auto_sleep_us.fetch_add(slept_us, std::memory_order_relaxed);
+        }
+    }
+    return ESP_OK;
+}
+
+// Registered on the first standby rather than at bring-up: this is the first point where the
+// callbacks and the watchdog helpers are both in scope.
+bool RegisterAutoSleepCallbacks() {
+    static bool registered = false;
+    if (registered) {
+        return true;
+    }
+    esp_pm_sleep_cbs_register_config_t config{
+        .enter_cb = OnAutoSleepEnter,
+        .exit_cb = OnAutoSleepExit,
+        .enter_cb_user_arg = nullptr,
+        .exit_cb_user_arg = nullptr,
+        .enter_cb_prior = 0U,
+        .exit_cb_prior = 0U,
+    };
+    const esp_err_t status = esp_pm_light_sleep_register_cbs(&config);
+    if (status == ESP_OK) {
+        registered = true;
+        return true;
+    }
+    ESP_LOGW(board_detail::kTag, "automatic light sleep unavailable: %s", esp_err_to_name(status));
+    return false;
+}
+#endif
+
 // The interrupt watchdog is fed from the FreeRTOS tick hook, which does not run while the
 // chip sleeps, and IDF leaves it running across a light sleep on this target. With the RTC
 // watchdog out of the way it was the one resetting the chip: "reset reason: interrupt
 // watchdog". Its stages stay configured while it is disabled, so the wake only has to
 // enable and feed it again; the next tick feeds it as usual.
+#if CONFIG_ESP_INT_WDT
 constexpr wdt_inst_t kInterruptWatchdog = TIMG_LL_GET(INST_NUM) > 1 ? WDT_MWDT1 : WDT_MWDT0;
 
 wdt_hal_context_t InterruptWatchdog() {
@@ -871,11 +949,15 @@ wdt_hal_context_t InterruptWatchdog() {
     return context;
 }
 
-void StopInterruptWatchdog() {
+bool StopInterruptWatchdog() {
     wdt_hal_context_t context = InterruptWatchdog();
+    if (!wdt_hal_is_enabled(&context)) {
+        return false;
+    }
     wdt_hal_write_protect_disable(&context);
     wdt_hal_disable(&context);
     wdt_hal_write_protect_enable(&context);
+    return true;
 }
 
 void StartInterruptWatchdog() {
@@ -885,6 +967,8 @@ void StartInterruptWatchdog() {
     wdt_hal_enable(&context);
     wdt_hal_write_protect_enable(&context);
 }
+
+#endif
 
 // The station control block also exists while scanning or between associations.
 esp_err_t GetStationRunning(bool& running) {
@@ -900,6 +984,11 @@ esp_err_t GetStationRunning(bool& running) {
 }  // namespace
 
 esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    const bool allow_auto_sleep = RegisterAutoSleepCallbacks();
+#else
+    constexpr bool allow_auto_sleep = false;
+#endif
     // Every failure here used to skip the standby outright: the panel and the Dock were
     // already down, the Host read it as "sleep rejected", and the board looked like it woke
     // by itself the instant the screen went off. Falling back to light sleep keeps the
@@ -938,9 +1027,8 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
     const esp_pm_config_t standby_clocks{
         .max_freq_mhz = 240,
         .min_freq_mhz = CONFIG_XTAL_FREQ,
-        .light_sleep_enable = true,
+        .light_sleep_enable = allow_auto_sleep,
     };
-    candis::LogSleepClockState("standby entry", candis::ReadSleepClockState());
 #ifdef MICROPIXEL_CANDIS_RETAIN_PSRAM_CLOCK
     // Hold the XTAL domain for the whole standby, exactly as the link-less light sleep does.
     // psram_sleep_clock.h only keeps the calibrated MPLL when both the HP and the LP sleep
@@ -967,14 +1055,20 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
     if (clock_status != ESP_OK) {
         ESP_LOGW(board_detail::kTag, "connected standby using current CPU clock: %s", esp_err_to_name(clock_status));
     } else {
-        candis::LogSleepClockState("standby DFS", candis::ReadSleepClockState());
     }
 
-    WakeStep(3U);
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
     const int64_t started_us = esp_timer_get_time();
+    // The automatic sleeps from here on arm the board's own watchdog (OnAutoSleepEnter).
+    auto_sleep_count.store(0U, std::memory_order_relaxed);
+    auto_sleep_us.store(0, std::memory_order_relaxed);
+    auto_sleep_watchdog.store(true, std::memory_order_release);
+#endif
     esp_err_t status = power_key_.WaitForConnectedWake();
-    gWakeTrace.slept_ms = static_cast<uint64_t>(esp_timer_get_time() - started_us) / 1000U;
-    WakeStep(4U);
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    auto_sleep_watchdog.store(false, std::memory_order_release);
+    const uint64_t standby_ms = static_cast<uint64_t>(esp_timer_get_time() - started_us) / 1000U;
+#endif
     if (clock_status == ESP_OK) {
         esp_err_t restore = esp_pm_configure(&saved_clocks);
         if (restore != ESP_OK) {
@@ -987,13 +1081,10 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
             ESP_LOGE(board_detail::kTag, "CPU clock restore failed: %s", esp_err_to_name(restore));
             status = restore;
         }
-        candis::LogSleepClockState("standby restored", candis::ReadSleepClockState());
         // The transition reprograms the whole clock tree. Put the cache/ICM gates back to
         // the boot value: a degraded instruction-fetch clock only shows up as slow Guest
         // AOT code (executing from PSRAM), and survives App restarts until a reboot.
-        if (candis::RestoreSleepCacheGates(boot_clocks_)) {
-            candis::LogSleepClockState("standby gates restored", candis::ReadSleepClockState());
-        }
+        candis::RestoreSleepCacheGates(boot_clocks_);
     }
     if (change_ps) {
         const esp_err_t restore = esp_wifi_set_ps(saved_ps);
@@ -1006,6 +1097,18 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
     // Symmetric release of this cycle's XTAL reference.
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF));
 #endif
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    {
+        // The share of the standby the chip was asleep is the number behind the standby
+        // current; a standby with few or no sleeps here is one that something kept awake.
+        const int64_t slept_ms = auto_sleep_us.load(std::memory_order_relaxed) / 1000;
+        const uint32_t percent =
+            standby_ms == 0U ? 0U : static_cast<uint32_t>(static_cast<uint64_t>(slept_ms) * 100U / standby_ms);
+        ESP_LOGI(board_detail::kTag,
+                 "connected standby: slept %" PRId64 " of %" PRIu64 " ms (%" PRIu32 "%%) in %" PRIu32 " light sleeps",
+                 slept_ms, standby_ms, percent, auto_sleep_count.load(std::memory_order_relaxed));
+    }
+#endif
     return status;
 }
 
@@ -1014,16 +1117,17 @@ esp_err_t CandisBoard::WaitInLightSleep(bool& restore_watchdog_armed) {
     constexpr uint32_t kSleepAttempts = 3U;
     for (uint32_t attempt = 1U; attempt <= kSleepAttempts; ++attempt) {
         status = power_key_.PrepareForLightSleep();
-        if (status == ESP_ERR_SLEEP_REJECT) {
-            ESP_LOGI(board_detail::kTag, "wake event arrived during sleep entry");
-            status = ESP_OK;
+        if (status == ESP_OK && power_key_.WakeRequestedDuringTransition()) {
+            // The key was pressed after the screen started going off, a quick second tap:
+            // the board restores instead of sleeping. The wake source armed above is taken
+            // down by FinishSleepTransition().
+            ESP_LOGI(board_detail::kTag, "the key was pressed during sleep entry");
             break;
         }
         if (status != ESP_OK) {
             ESP_LOGE(board_detail::kTag, "wake source preparation failed: %s", esp_err_to_name(status));
             break;
         }
-        WakeStep(3U);  // wake sources armed, about to sleep
         ESP_LOGI(board_detail::kTag, "entering light sleep on PWRON or VBUS insertion (attempt %" PRIu32 ")", attempt);
 #ifdef MICROPIXEL_CANDIS_RETAIN_PSRAM_CLOCK
         status = esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_ON);
@@ -1036,30 +1140,40 @@ esp_err_t CandisBoard::WaitInLightSleep(bool& restore_watchdog_armed) {
         // sleeps, and its second stage resets the chip at twice the timeout. Left running, any
         // sleep longer than that comes back as a cold boot. IDF brackets the sleep with these
         // calls itself only for its esp_timer backend.
+#if CONFIG_ESP_TASK_WDT_EN
         const esp_err_t wdt_stopped = esp_task_wdt_stop();
-        TakeRtcWatchdogBeforeSleep();
-        StopInterruptWatchdog();
+#endif
+        if (restore_watchdog_armed) {
+            ArmRtcWatchdog(kWakeSeconds);
+        } else {
+            restore_watchdog_armed = TakeRtcWatchdogBeforeSleep();
+        }
+#if CONFIG_ESP_INT_WDT
+        const bool restart_interrupt_wdt = StopInterruptWatchdog();
+#endif
         const int64_t started_us = esp_timer_get_time();
         status = esp_light_sleep_start();
-        WakeStep(4U);  // awake again
-        StartInterruptWatchdog();
-        ReleaseRtcWatchdogAfterSleep();
-        restore_watchdog_armed = true;
+#if CONFIG_ESP_INT_WDT
+        if (restart_interrupt_wdt) {
+            StartInterruptWatchdog();
+        }
+#endif
+        if (restore_watchdog_armed) {
+            ReleaseRtcWatchdogAfterSleep();
+        }
+#if CONFIG_ESP_TASK_WDT_EN
         if (wdt_stopped == ESP_OK) {
             (void)esp_task_wdt_restart();
         }
+#endif
 #ifdef MICROPIXEL_CANDIS_RETAIN_PSRAM_CLOCK
         // Release this cycle's reference even if the PMU rejected sleep entry.
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF));
 #endif
         const uint64_t duration_ms = static_cast<uint64_t>(esp_timer_get_time() - started_us) / 1000U;
-        // Kept where the next boot can read it too: a wake that does not survive its own
-        // restore leaves no log line behind.
-        gWakeTrace.causes = esp_sleep_get_wakeup_causes();
-        gWakeTrace.slept_ms = duration_ms;
         if (status == ESP_OK) {
             ESP_LOGI(board_detail::kTag, "light sleep returned after %" PRIu64 " ms; wake causes 0x%08" PRIx32,
-                     duration_ms, gWakeTrace.causes);
+                     duration_ms, esp_sleep_get_wakeup_causes());
             break;
         }
         ESP_LOGW(board_detail::kTag, "light sleep entry rejected (attempt %" PRIu32 "): %s", attempt,
@@ -1122,9 +1236,9 @@ std::expected<void, device::PowerError> CandisBoard::SleepCycle() {
         }
         power_key_.FinishSleepTransition();
         const esp_err_t lvgl = esp_lv_adapter_resume();
-        wake_reattach_ = true;
-        StartDock();
-        wake_reattach_ = false;
+        wake_reattach_.store(true, std::memory_order_release);
+        (void)StartDock();
+        wake_reattach_.store(false, std::memory_order_release);
         return std::unexpected(lvgl == ESP_OK ? device::PowerError::kSleepRejected
                                               : device::PowerError::kDisplayRestore);
     }
@@ -1162,9 +1276,9 @@ std::expected<void, device::PowerError> CandisBoard::SleepCycle() {
             (void)motor_.Resume();
         }
         if (!dock_started_) {
-            wake_reattach_ = true;
-            StartDock();
-            wake_reattach_ = false;
+            wake_reattach_.store(true, std::memory_order_release);
+            (void)StartDock();
+            wake_reattach_.store(false, std::memory_order_release);
         }
         RestorePeripheralsAfterSleep();
         if (panel != ESP_OK || touch != ESP_OK || lvgl != ESP_OK) {
@@ -1173,38 +1287,50 @@ std::expected<void, device::PowerError> CandisBoard::SleepCycle() {
         return std::unexpected(device::PowerError::kDisplayShutdown);
     }
 
-    gWakeTrace = {.magic = kWakeTraceMagic};
-    WakeStep(1U);  // armed and about to sleep
     bool station_running = false;
     bool restore_watchdog_armed = false;
     esp_err_t sleep_status = GetStationRunning(station_running);
     if (sleep_status == ESP_OK) {
-        gWakeTrace.connected_standby = station_running;
         ESP_LOGI(board_detail::kTag, "screen off: %s", station_running ? "connected standby" : "light sleep");
-        sleep_status = candis::SuspendUsbCdcForSleep();
+        sleep_status = candis::SuspendUsbCdcForSleep(state_.local_control);
         if (sleep_status == ESP_OK) {
-            WakeStep(2U);
             sleep_status = station_running ? WaitInConnectedStandby(restore_watchdog_armed)
-                                          : WaitInLightSleep(restore_watchdog_armed);
+                                           : WaitInLightSleep(restore_watchdog_armed);
         }
     } else {
         ESP_LOGE(board_detail::kTag, "cannot determine Wi-Fi station state: %s", esp_err_to_name(sleep_status));
     }
-    WakeStep(5U);  // about to acknowledge the wake interrupt
     power_key_.FinishSleepTransition();
-    WakeStep(6U);  // wake acknowledged
 
     // The panel comes first, so that the Host's wake fade has a surface to fade; the
-    // brightness stays where the Host left it. USB and the Dock come back afterwards:
-    // enumerating, loading the BMI270 configuration over I2C and mounting the card would
-    // otherwise hold the screen dark for seconds after the key press.
+    // brightness stays where the Host left it. The Dock comes back in parallel with it, on
+    // its monitor's task, and USB enumeration and the battery poll after both: loading the
+    // BMI270 configuration over I2C and mounting the card would otherwise hold the screen
+    // dark for another third of a second.
     const int64_t awake_us = esp_timer_get_time();
+    // The Dock still has to be up before the Host resumes the App. The App holds sensor
+    // handles that the BMI270 answers; its Resume() restarts them at once, and with the IMU
+    // not yet re-initialised Start() answers NOT_FOUND, the Guest resume fails and the Host
+    // stops the App back to the Hall (seen with Tilt). So the Dock is not left to the
+    // background: the monitor's first round stands in for the probe Start() would make and
+    // brings a Dock's devices up off this path, and the wait below covers that round.
+    //
+    // Retry on every wake, not only when the previous cycle had a running monitor: a
+    // StartDock() that failed once (rail, UART0, bus or task creation) used to disable the
+    // Dock for the rest of the boot. Nothing was attached or removed while the Dock had no
+    // power, so the re-adoption is not an arrival and does not pulse.
+    bool dock_in_background = false;
+    if (!dock_started_) {
+        wake_reattach_.store(true, std::memory_order_release);
+        dock_in_background = StartDock(false);
+        if (!dock_in_background) {
+            wake_reattach_.store(false, std::memory_order_release);
+        }
+    }
     const esp_err_t panel = display_pipeline_.Resume();
-    WakeStep(7U);  // panel back
     const int64_t panel_us = esp_timer_get_time();
     const esp_err_t touch = touch_input_.SetSleeping(false);
     const esp_err_t lvgl = esp_lv_adapter_resume();
-    WakeStep(8U);  // LVGL back
     // Before the Host resumes the App: an output that was up before the sleep gets its
     // amplifier back, so the first sound after the wake is not silent.
     if (codec_present_) {
@@ -1219,13 +1345,6 @@ std::expected<void, device::PowerError> CandisBoard::SleepCycle() {
     if (restore_watchdog_armed) {
         FinishRtcWatchdogAfterWake();
     }
-    // The Dock comes back before the Host resumes the App, synchronously. The App holds
-    // sensor handles that the BMI270 answers; its Resume() restarts them at once, and with
-    // the IMU not yet re-initialised Start() answers NOT_FOUND, the Guest resume fails and
-    // the Host stops the App back to the Hall (seen with Tilt). Dock::Start() probes once
-    // and reports an attached Dock before it returns, so the IMU and the card are up by
-    // the time SleepCycle() returns. Only USB enumeration and the battery poll stay in the
-    // background: nothing the App resumes depends on them.
     if (motor_ready_) {
         // Accept haptic requests again before resuming the App.
         const esp_err_t motor = motor_.Resume();
@@ -1233,16 +1352,60 @@ std::expected<void, device::PowerError> CandisBoard::SleepCycle() {
             ESP_LOGW(board_detail::kTag, "motor worker did not return after the wake: %s", esp_err_to_name(motor));
         }
     }
-    if (!dock_started_) {
-        // Retry on every wake, not only when the previous cycle had a running monitor: a
-        // StartDock() that failed once (rail, UART0, bus or task creation) used to disable
-        // the Dock for the rest of the boot. Nothing was attached or removed while the
-        // Dock had no power, so the re-adoption is not an arrival and does not pulse.
-        wake_reattach_ = true;
-        StartDock();
-        wake_reattach_ = false;
+    if (dock_in_background) {
+        // The screen is back; what is left of the monitor's round is the Dock's own bring-up.
+        const int64_t dock_wait_us = esp_timer_get_time();
+        const bool settled = dock_.WaitForFirstRound(pdMS_TO_TICKS(kDockWakeRoundTimeoutMs));
+        wake_reattach_.store(false, std::memory_order_release);
+        // A Dock this firmware drives, as opposed to one present but rejected.
+        const auto answers = [this] {
+            const candis::DockPresence presence = dock_.presence();
+            return presence == candis::DockPresence::kIdentified || presence == candis::DockPresence::kUnprogrammed;
+        };
+        if (!settled) {
+            ESP_LOGW(board_detail::kTag,
+                     "Dock restore still running; a Dock that answers is brought up on a later poll");
+        } else {
+            // The first round only says whether a Dock answers. Its devices can still be
+            // without an answer, after a probe or a descriptor read that did not complete,
+            // an IMU that NACKed on the first rail ramp or a busy card slot, and the App
+            // that is resumed next needs them. The monitor retries on a later poll; the
+            // wait here asks for that on its next round instead of after its back-off.
+            uint32_t waited_ms = 0U;
+            while (dock_expected_.load(std::memory_order_acquire) && !answers() && !dock_.ConnectorConfirmedEmpty() &&
+                   waited_ms < kDockWakeAttachTimeoutMs) {
+                vTaskDelay(pdMS_TO_TICKS(kDockWakeWaitStepMs));
+                waited_ms += kDockWakeWaitStepMs;
+            }
+            const uint32_t attach_ms = waited_ms;
+            while (!dock_devices_ready_.load(std::memory_order_acquire) && answers() &&
+                   waited_ms - attach_ms < kDockWakeDevicesTimeoutMs) {
+                // Shorten the monitor's retry back-off, so that the next round brings the
+                // devices up instead of one eight rounds away.
+                dock_retry_ticks_.store(kDockRetryPeriods - 1U);
+                vTaskDelay(pdMS_TO_TICKS(kDockWakeWaitStepMs));
+                waited_ms += kDockWakeWaitStepMs;
+            }
+            const int64_t total_ms = (esp_timer_get_time() - dock_wait_us) / 1000;
+            if (!answers() && dock_expected_.load(std::memory_order_acquire)) {
+                ESP_LOGW(board_detail::kTag,
+                         "wake: the Dock that slept with the board did not answer, %" PRId64 " ms after the panel",
+                         total_ms);
+            } else if (!answers()) {
+                ESP_LOGI(board_detail::kTag, "wake: no Dock to restore, %" PRId64 " ms after the panel", total_ms);
+            } else if (dock_devices_ready_.load(std::memory_order_acquire)) {
+                ESP_LOGI(board_detail::kTag,
+                         "wake: Dock ready %" PRId64 " ms after the panel (%" PRIu32 " ms waiting for the monitor)",
+                         total_ms, waited_ms);
+            } else {
+                ESP_LOGW(board_detail::kTag,
+                         "wake: Dock answers but its devices have no answer %" PRId64
+                         " ms after the panel; "
+                         "the monitor keeps retrying",
+                         total_ms);
+            }
+        }
     }
-    WakeStep(9U);  // Dock restored
     restore_submitted_ = background_ != nullptr && background_->Submit(DeferredRestoreEntry, this);
     if (restore_submitted_) {
         ESP_LOGI(board_detail::kTag, "USB and battery resume in the background");
@@ -1271,7 +1434,6 @@ void CandisBoard::RestorePeripheralsAfterSleep() {
     // The Dock was already restored on the wake path itself (see SleepCycle): the App's
     // sensor handles need it before the Host resumes the App. What is left here is the
     // work no App depends on.
-    WakeStep(9U);  // Dock restored (done before this was submitted)
     // The light sleep leaves the USB device attached but without an ACM function; the host
     // only gets its tty back once the stack is restarted. Runs here so the wake itself is
     // not delayed by enumeration.
@@ -1280,15 +1442,10 @@ void CandisBoard::RestorePeripheralsAfterSleep() {
         vTaskDelay(pdMS_TO_TICKS(50U));
         usb = candis::ReinitializeUsbCdcAfterSleep(state_.local_control);
     }
-    WakeStep(10U);  // USB restored
     if (usb != ESP_OK) {
         ESP_LOGW(board_detail::kTag, "USB CDC did not restart after sleep: %s", esp_err_to_name(usb));
     }
-    if (gWakeTrace.connected_standby) {
-        ESP_LOGI(board_detail::kTag, "connected standby ended after %" PRIu64 " ms", gWakeTrace.slept_ms);
-    }
     const esp_err_t status = battery_.StartMonitoring(candis::PowerKey::PollOnExecutor, &power_key_);
-    WakeStep(11U);  // whole wake path done
     if (status != ESP_OK) {
         ESP_LOGE(board_detail::kTag, "battery monitoring did not resume after sleep: %s", esp_err_to_name(status));
     }
@@ -1306,6 +1463,47 @@ void CandisBoard::RestorePeripheralsAfterSleep() {
         ESP_LOGE(board_detail::kTag, "PMU power-off failed: %s", esp_err_to_name(status));
         vTaskDelay(pdMS_TO_TICKS(200U));
     }
+}
+
+namespace {
+
+// I2C executor only.
+esp_err_t IsolateBatteryForStorage(void* argument) {
+    return static_cast<drivers::Tg28Esp*>(argument)->SetBatfetAtPowerOff(false);
+}
+
+}  // namespace
+
+[[noreturn]] void CandisBoard::EnterTransportMode() {
+    // The TG28-ESP has no shipping command of its own. Powered off on its battery with
+    // REG12[3] clear, it opens BATFET, so the battery is isolated from the system and keeps
+    // its charge until the power key or a supply is applied. The one-time configuration of
+    // this board already leaves the bit clear; it is written anyway, so that the stored
+    // state does not depend on that.
+    bool isolated = false;
+    for (uint32_t attempt = 0U; attempt < 5U; ++attempt) {
+        esp_err_t status = power_.pmic().Invoke(buses::I2cExecutor::Priority::kNormal, IsolateBatteryForStorage,
+                                                &power_.pmic().chip());
+        if (status == ESP_ERR_NO_MEM || status == ESP_ERR_TIMEOUT) {
+            vTaskDelay(pdMS_TO_TICKS(10U));
+            continue;
+        }
+        isolated = status == ESP_OK;
+        if (isolated) {
+            ESP_LOGI(board_detail::kTag, "battery isolated for storage");
+        } else {
+            ESP_LOGE(board_detail::kTag, "could not isolate the battery for storage: %s", esp_err_to_name(status));
+        }
+        break;
+    }
+    if (!isolated) {
+        // Said apart from a transport mode that took: the pack then stays connected, and
+        // the board draws its power-off current from it.
+        ESP_LOGE(board_detail::kTag, "transport mode ends as an ordinary power-off; the battery stays connected");
+    }
+    PowerOff();
+    // Not reached: PowerOff() never returns.
+    std::abort();
 }
 
 }  // namespace

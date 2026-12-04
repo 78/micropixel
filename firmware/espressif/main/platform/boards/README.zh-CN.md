@@ -129,6 +129,13 @@ mated after boot still gets its sampling timers. The console is the USB-C CDC
 port (the UART0 pads carry the Dock I2C bus), and `flash-host candis` follows the
 application CDC into ROM download mode the same way ESP-Mosaico does.
 
+A short PWRON press sleeps or wakes the board. Holding it opens the Host power
+menu. Connected standby uses Wi-Fi modem sleep and tickless idle; with the radio
+off the board enters explicit light sleep. The audio TX DMA buffers are reserved
+at board setup so the ES8389 can restart after other peripherals have used the
+internal heap. Candis is included in PR compile checks. Its release artifacts
+are not part of the public firmware release matrix.
+
 ## M5Stack Tab5 expansion GPIO
 
 `boards/m5stack-tab5/board_config.hpp` owns the line list and its display

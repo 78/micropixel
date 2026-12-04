@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <atomic>
@@ -33,10 +34,11 @@ class BatteryPeripheral final : public device::Battery {
     // Reads the status once more right away, for a moment when the assembly changed:
     // the battery and the connector it sits on come and go with the Dock.
     void RefreshSoon();
-    // Fault bits the PMU had latched when the board acknowledged them before a sleep.
-    // Acknowledging is what frees the shared interrupt line for the wake source, but the
-    // charge policy must keep treating the fault as active: this record survives the
-    // sleep and is cleared only by a new charge cycle (VBUS returning), never by a wake.
+    // Fault bits the PMU had latched when the board acknowledged them, before a sleep or
+    // as they latched while the board ran. Acknowledging is what frees the shared
+    // interrupt line, but the charge policy must keep treating the fault as active: this
+    // record survives a sleep and is cleared only by a new charge cycle (VBUS returning
+    // after an unplug), never by a wake.
     void NoteLatchedFaults(uint32_t bits);
     // Latched fault bits recorded so far and not yet cleared by a new charge cycle.
     [[nodiscard]] uint32_t remembered_faults() const { return remembered_faults_.load(std::memory_order_acquire); }
@@ -88,7 +90,7 @@ class BatteryPeripheral final : public device::Battery {
     uint32_t policy_ticks_{};
     uint32_t policy_stable_{};
     uint16_t policy_previous_current_{};
-    // Faults acknowledged before a sleep; see NoteLatchedFaults().
+    // Faults acknowledged on the PMU; see NoteLatchedFaults().
     std::atomic<uint32_t> remembered_faults_{0U};
 };
 

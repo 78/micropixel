@@ -3,31 +3,29 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.s31.csv"
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
 
-# Candis carries octal PSRAM. 200 MHz is the clock the board was run on so far; the
-# ESP-Mosaico profile runs 250 MHz. Moving up needs a run on hardware first: a long
-# display-and-audio session is the test that shows whether the PSRAM is stable there.
+# Octal PSRAM clock used on the Candis core board.
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# The Candis internal heap includes RTC RAM, which stalls the AOT execution workspace.
+CONFIG_MICROPIXEL_WAMR_EXEC_ENV_IN_PSRAM=y
 
-# Modem sleep: IDF's default keeps the radio (and the CPU/APB PM locks it takes) awake
-# for 50 ms after every DTIM. In connected standby that is the bulk of the sleep current
-# and it scales with the AP's DTIM period, so the minimum active window is cut to the
-# shortest value the driver accepts. Downlink that arrives outside the window is picked
-# up at the next beacon; broadcast/multicast is still waited for, just less generously.
+# Reduce the station active window after DTIM while keeping broadcast reception enabled.
 CONFIG_ESP_WIFI_SLP_DEFAULT_MIN_ACTIVE_TIME=8
 CONFIG_ESP_WIFI_SLP_DEFAULT_WAIT_BROADCAST_DATA_TIME=10
 
 # Keep the normal boot clock. The board enables DFS only while the screen is
 # off and the native Wi-Fi station is serving traffic in modem sleep.
 CONFIG_PM_ENABLE=y
+CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP=y
 # CONFIG_PM_DFS_INIT_AUTO is not set
-# Automatic light sleep while the station stays associated. The first attempt tied it to
-# arming GPIO0 as a level wake source and failed (the shared PMU line refused the arming, so
-# the sleep was switched off, and the level wake collided with the edge interrupt). The wake
-# path is now the task recheck in power_key.cpp; these two only let the chip idle down.
+# Connected standby keeps GPIO0 available for the shared PMU interrupt.
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_ESP_PHY_MAC_BB_PD=y
+# Bracket automatic sleep with the board wake watchdog.
+CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
+# Keep enhanced modem sleep disabled on this board revision after standby watchdog resets.
+# CONFIG_ESP_WIFI_ENHANCED_LIGHT_SLEEP is not set
 
 # The UART0 pads carry the Dock I2C bus after startup, so there is no UART console, and
 # the USB Serial/JTAG pads only reach a header on the Dock: no secondary console either.
@@ -68,6 +66,9 @@ CONFIG_MICROPIXEL_LVGL_DIRTY_COALESCE_MAX_PIXELS=230400
 # Control calls the mbedtls_sha256_* API directly. The S31 profile builds with software
 # SHA as well.
 # CONFIG_MBEDTLS_HARDWARE_SHA is not set
+# Hardware AES allocates aligned DMA scratch buffers for QUIC packets. Audio
+# and scanout can exhaust that heap while a foreground App is running.
+# CONFIG_MBEDTLS_HARDWARE_AES is not set
 
 # ES8389 playback codec of the core board.
 CONFIG_CODEC_ES8389_SUPPORT=y

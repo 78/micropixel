@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/display/display_pipeline.hpp"
 
 #include <algorithm>
@@ -60,35 +61,6 @@ void PublishToMemory(void* buffer, uint32_t length) {
     (void)esp_cache_msync(base, length, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
 }
 
-struct Spread final {
-    uint32_t p50{};
-    uint32_t p95{};
-    uint32_t p99{};
-};
-
-// Sorts the samples in place (the buffers are reset after each log line) and returns
-// their percentiles.
-[[nodiscard]] Spread Percentiles(uint32_t* samples, size_t count) {
-    for (size_t index = 1U; index < count; ++index) {
-        const uint32_t value = samples[index];
-        size_t hole = index;
-        while (hole > 0U && samples[hole - 1U] > value) {
-            samples[hole] = samples[hole - 1U];
-            --hole;
-        }
-        samples[hole] = value;
-    }
-    if (count == 0U) {
-        return {};
-    }
-    const auto at = [&samples, count](uint32_t percent) { return samples[(count - 1U) * percent / 100U]; };
-    return {.p50 = at(50U), .p95 = at(95U), .p99 = at(99U)};
-}
-
-uint64_t ElapsedSince(int64_t started_us) {
-    return static_cast<uint64_t>(std::max<int64_t>(0, esp_timer_get_time() - started_us));
-}
-
 }  // namespace
 
 CandisDisplayPipeline* CandisDisplayPipeline::flush_owner_ = nullptr;
@@ -132,10 +104,7 @@ esp_err_t CandisDisplayPipeline::BindLvgl(lv_display_t* display) {
                         "bind display");
     display_ = display;
     lv_display_set_flush_cb(display, Flush);
-    for (const auto event : {LV_EVENT_REFR_START, LV_EVENT_FLUSH_WAIT_START, LV_EVENT_FLUSH_WAIT_FINISH,
-                             LV_EVENT_FLUSH_START, LV_EVENT_FLUSH_FINISH}) {
-        lv_display_add_event_cb(display, MeasureRefresh, event, this);
-    }
+    lv_display_add_event_cb(display, StartRefresh, LV_EVENT_REFR_START, this);
     ESP_RETURN_ON_ERROR(esp_lv_adapter_set_area_rounder_cb(display, RoundArea, this), kTag,
                         "set panel window alignment");
     flush_owner_ = this;
@@ -241,7 +210,6 @@ void CandisDisplayPipeline::UiSubmitLoop() {
         const uint32_t rows = static_cast<uint32_t>(lv_area_get_height(&ui_window_.area));
         DropCache(ui_window_.pixels, rows * geometry_.width * kBytesPerPixel);
         const esp_err_t status = SubmitUiWindow(ui_window_, WindowSource::kUiStaged);
-        RecordUiWindow(ui_window_, status);
         if (status != ESP_OK) {
             ui_retry_full_.store(true, std::memory_order_release);
         }
@@ -305,34 +273,8 @@ void CandisDisplayPipeline::RoundArea(lv_area_t* area, void* context) {
     area->y2 = std::min<int32_t>(static_cast<int32_t>(pipeline.geometry_.height) - 1, area->y2 | 1);
 }
 
-// Count LVGL wall time across every area, pausing at the flush and flush-wait boundaries.
-// This includes layout, drawing and scheduler delays in that part of the refresh.
-void CandisDisplayPipeline::MeasureRefresh(lv_event_t* event) {
-    auto& pipeline = *static_cast<CandisDisplayPipeline*>(lv_event_get_user_data(event));
-    const int64_t now = esp_timer_get_time();
-    switch (lv_event_get_code(event)) {
-        case LV_EVENT_REFR_START:
-            pipeline.refresh_started_us_ = now;
-            pipeline.frame_lvgl_us_ = 0U;
-            pipeline.frame_stage_us_ = 0U;
-            pipeline.frame_flushes_ = 0U;
-            pipeline.frame_stage_failed_ = false;
-            pipeline.lvgl_resumed_us_ = now;
-            break;
-        case LV_EVENT_FLUSH_START:
-        case LV_EVENT_FLUSH_WAIT_START:
-            if (pipeline.lvgl_resumed_us_ != 0) {
-                pipeline.frame_lvgl_us_ += static_cast<uint64_t>(now - pipeline.lvgl_resumed_us_);
-                pipeline.lvgl_resumed_us_ = 0;
-            }
-            break;
-        case LV_EVENT_FLUSH_FINISH:
-        case LV_EVENT_FLUSH_WAIT_FINISH:
-            pipeline.lvgl_resumed_us_ = now;
-            break;
-        default:
-            break;
-    }
+void CandisDisplayPipeline::StartRefresh(lv_event_t* event) {
+    static_cast<CandisDisplayPipeline*>(lv_event_get_user_data(event))->frame_stage_failed_ = false;
 }
 
 esp_err_t CandisDisplayPipeline::StageArea(const lv_area_t& area, const uint8_t* pixels, uint32_t stride) {
@@ -481,7 +423,6 @@ void CandisDisplayPipeline::TrySubmitUiDamage() {
         (void)xSemaphoreGive(ui_submit_idle_);
         return;
     }
-    const int64_t copy_started_us = esp_timer_get_time();
     if (!SyncUiRows(ui_stale_damage_.y1, ui_stale_damage_.y2)) {
         lv_timer_resume(ui_retry_timer_);
         (void)xSemaphoreGive(ui_submit_idle_);
@@ -495,11 +436,6 @@ void CandisDisplayPipeline::TrySubmitUiDamage() {
     ui_window_ = {
         .area = damage_,
         .pixels = ui_snapshot_ + static_cast<size_t>(damage_.y1) * geometry_.width * kBytesPerPixel,
-        .refresh_started_us = refresh_started_us_,
-        .lvgl_us = frame_lvgl_us_,
-        .stage_us = frame_stage_us_ + ElapsedSince(copy_started_us),
-        .flushes = frame_flushes_,
-        .damaged_pixels = static_cast<uint32_t>(lv_area_get_size(&damage_)),
     };
     damage_pending_ = false;
     lv_timer_resume(ui_retry_timer_);
@@ -515,17 +451,11 @@ esp_err_t CandisDisplayPipeline::PresentDamage() {
     damage_pending_ = false;
     const uint32_t row_bytes = geometry_.width * kBytesPerPixel;
     const uint32_t width = static_cast<uint32_t>(lv_area_get_width(&damage));
-    const uint32_t height = static_cast<uint32_t>(lv_area_get_height(&damage));
     // The wire shadow preserves the undamaged columns alongside the updated ones.
     // Full rows are contiguous, so DMA can read them in place.
     UiWindow window{
         .area = {.x1 = 0, .y1 = damage.y1, .x2 = static_cast<int32_t>(geometry_.width) - 1, .y2 = damage.y2},
         .pixels = wire_shadow_ + static_cast<size_t>(damage.y1) * row_bytes,
-        .refresh_started_us = refresh_started_us_,
-        .lvgl_us = frame_lvgl_us_,
-        .stage_us = frame_stage_us_,
-        .flushes = frame_flushes_,
-        .damaged_pixels = width * height,
     };
     // App Hall and Settings usually damage most of a row. Sending up to one
     // eighth of a row extra saves a separate PPA copy of the whole window.
@@ -540,14 +470,12 @@ esp_err_t CandisDisplayPipeline::PresentDamage() {
                 compaction_stage_ = stage;
                 window.area = damage;
                 window.pixels = stage;
-                window.compacted = true;
             } else {
                 pool.Release(stage);
             }
         }
     }
     const esp_err_t status = SubmitUiWindow(window);
-    RecordUiWindow(window, status);
     if (status != ESP_OK) {
         // Keep the damage so the next refresh repaints it together with its own.
         damage_pending_ = true;
@@ -570,47 +498,6 @@ esp_err_t CandisDisplayPipeline::SubmitUiWindow(const UiWindow& window, WindowSo
                                    source);
 }
 
-void CandisDisplayPipeline::RecordUiWindow(const UiWindow& window, esp_err_t status) {
-    RefreshStats& stats = refresh_stats_;
-    const int64_t now_us = esp_timer_get_time();
-    if (frame_completed_us_ != 0 && now_us - frame_completed_us_ < kSessionGapUs) {
-        const uint32_t interval_us = static_cast<uint32_t>(now_us - frame_completed_us_);
-        stats.interval_us += interval_us;
-        stats.max_interval_us = std::max(stats.max_interval_us, interval_us);
-        stats.slow_frames += interval_us > kSlowFrameUs ? 1U : 0U;
-        ++stats.intervals;
-        if (ui_interval_samples_ < ui_intervals_.size()) {
-            ui_intervals_[ui_interval_samples_++] = interval_us;
-        }
-    }
-    frame_completed_us_ = now_us;
-    if (window.refresh_started_us != 0) {
-        const uint32_t render_us = static_cast<uint32_t>(now_us - window.refresh_started_us);
-        stats.render_us += render_us;
-        stats.lvgl_us += window.lvgl_us;
-        stats.max_render_us = std::max(stats.max_render_us, render_us);
-        if (ui_render_samples_ < ui_render_times_.size()) {
-            ui_render_times_[ui_render_samples_++] = render_us;
-        }
-    }
-    stats.pixels += window.damaged_pixels;
-    stats.stage_us += window.stage_us;
-    stats.flushes += window.flushes;
-    stats.compacted += window.compacted ? 1U : 0U;
-    ++stats.frames;
-    stats.failed_frames += status != ESP_OK ? 1U : 0U;
-    if (stats.frames >= kStatsFrames) {
-        PanelStats panel{};
-        transport_.TakeStats(panel);
-        LogRefreshStats(panel);
-        stats = {};
-        ui_interval_samples_ = 0U;
-        ui_render_samples_ = 0U;
-        // Keep the interval chain unbroken across the reset.
-        frame_completed_us_ = now_us;
-    }
-}
-
 void CandisDisplayPipeline::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* pixels) {
     CandisDisplayPipeline* pipeline = flush_owner_;
     if (pipeline == nullptr || pipeline->display_ != display || area == nullptr || pixels == nullptr) {
@@ -626,15 +513,12 @@ void CandisDisplayPipeline::Flush(lv_display_t* display, const lv_area_t* area, 
         lv_display_flush_ready(display);
         return;
     }
-    ++pipeline->frame_flushes_;
-    const int64_t staged_us = esp_timer_get_time();
     const lv_draw_buf_t* active = lv_display_get_buf_active(display);
     const bool async = pipeline->ui_submit_task_ != nullptr;
     const bool covers_stale = area->x1 <= pipeline->ui_stale_damage_.x1 && area->x2 >= pipeline->ui_stale_damage_.x2;
     const bool rows_ready = !async || covers_stale || pipeline->SyncUiRows(area->y1, area->y2);
     esp_err_t status = active != nullptr && rows_ready ? pipeline->StageArea(*area, pixels, active->header.stride)
                                                        : ESP_ERR_INVALID_STATE;
-    pipeline->frame_stage_us_ += ElapsedSince(staged_us);
     pipeline->frame_stage_failed_ |= status != ESP_OK;
     if (status == ESP_OK) {
         if (async) {
@@ -697,7 +581,6 @@ esp_err_t CandisDisplayPipeline::DisplayOnOff(esp_lcd_panel_t* panel, bool on) {
 }
 
 esp_err_t CandisDisplayPipeline::Blit(int x1, int y1, int x2, int y2, const void* pixels) {
-    const int64_t now_us = esp_timer_get_time();
     esp_err_t status = ESP_OK;
     if (ui_submit_task_ == nullptr) {
         status = transport_.SubmitWindow(x1, y1, x2, y2, pixels, FrameSync::kTearingEdge, WindowSource::kGuestFrame);
@@ -716,43 +599,6 @@ esp_err_t CandisDisplayPipeline::Blit(int x1, int y1, int x2, int y2, const void
         status = transport_.SubmitWindow(x1, y1, x2, y2, pixels, FrameSync::kTearingEdge, WindowSource::kGuestFrame);
         vTaskPrioritySet(nullptr, priority);
         (void)xSemaphoreGive(ui_submit_idle_);
-    }
-    // A gap this long means the panel was away with the system UI: a new session.
-    if (blit_completed_us_ != 0 && now_us - blit_completed_us_ < kSessionGapUs) {
-        const uint32_t interval_us = static_cast<uint32_t>(now_us - blit_completed_us_);
-        blit_interval_us_ += interval_us;
-        blit_max_interval_us_ = std::max(blit_max_interval_us_, interval_us);
-        ++blit_intervals_;
-        if (blit_interval_samples_ < blit_intervals_us_.size()) {
-            blit_intervals_us_[blit_interval_samples_++] = interval_us;
-        }
-    }
-    blit_completed_us_ = now_us;
-    ++blit_windows_;
-    if (blit_windows_ >= kBlitStatsWindows) {
-        PanelStats panel{};
-        transport_.TakeStats(panel);
-        const Spread spread = Percentiles(blit_intervals_us_.data(), blit_interval_samples_);
-        ESP_LOGI(kTag,
-                 "guest blits=%" PRIu32 " interval avg=%" PRIu32 " p50=%" PRIu32 " p95=%" PRIu32 " p99=%" PRIu32
-                 " max=%" PRIu32 " us | panel syncs=%" PRIu32 " early=%" PRIu32 " te_to=%" PRIu32 " te avg=%" PRIu32
-                 " jit=%" PRIu32 " xfer avg=%" PRIu32 " max=%" PRIu32 " err=%" PRIu32 " window_max=%" PRIu32
-                 " te_n=%" PRIu32 " te_to_last=%" PRIu32 " beam_def=%" PRIu32 "/%" PRIu32 " gap=%" PRIu32 "/%" PRIu32,
-                 blit_windows_, static_cast<uint32_t>(blit_interval_us_ / std::max<uint32_t>(1U, blit_intervals_)),
-                 spread.p50, spread.p95, spread.p99, blit_max_interval_us_, panel.frame_syncs, panel.early_starts,
-                 panel.tearing_timeouts,
-                 static_cast<uint32_t>(panel.frame_syncs != 0U ? panel.tearing_wait_us / panel.frame_syncs : 0U),
-                 panel.max_te_period_deviation_us,
-                 static_cast<uint32_t>(panel.transfers != 0U ? panel.transfer_us / panel.transfers : 0U),
-                 panel.max_transfer_us, panel.errors, panel.max_guest_window_us, panel.guest_te_samples,
-                 panel.max_guest_te_to_done_us, panel.max_head_deficit_us, panel.max_tail_deficit_us,
-                 static_cast<uint32_t>(panel.strip_gaps != 0U ? panel.strip_gap_us / panel.strip_gaps : 0U),
-                 panel.max_strip_gap_us);
-        blit_windows_ = 0U;
-        blit_intervals_ = 0U;
-        blit_interval_us_ = 0U;
-        blit_max_interval_us_ = 0U;
-        blit_interval_samples_ = 0U;
     }
     return status;
 }
@@ -787,40 +633,6 @@ bool CandisDisplayPipeline::CaptureCanonical(bool (*capture)(void* context, cons
     }
     pool.Release(stage);
     return captured;
-}
-
-void CandisDisplayPipeline::LogRefreshStats(const PanelStats& panel) {
-    RefreshStats& stats = refresh_stats_;
-    const uint32_t frames = std::max<uint32_t>(1U, stats.frames);
-    const uint32_t intervals = std::max<uint32_t>(1U, stats.intervals);
-    const Spread interval_spread = Percentiles(ui_intervals_.data(), ui_interval_samples_);
-    const Spread render_spread = Percentiles(ui_render_times_.data(), ui_render_samples_);
-    ESP_LOGI(kTag,
-             "ui frames=%" PRIu32 " flushes=%" PRIu32 " compact=%" PRIu32 " slow=%" PRIu32 " failed=%" PRIu32
-             " interval avg=%" PRIu32 " p50=%" PRIu32 " p95=%" PRIu32 " p99=%" PRIu32 " max=%" PRIu32
-             " render avg=%" PRIu32 " p50=%" PRIu32 " p95=%" PRIu32 " max=%" PRIu32 " stage=%" PRIu32
-             " us | panel syncs=%" PRIu32 " gated=0 te_to=%" PRIu32 " te avg=%" PRIu32 " xfer avg=%" PRIu32
-             " max=%" PRIu32 " err=%" PRIu32 " lvgl avg=%" PRIu32,
-             stats.frames, stats.flushes, stats.compacted, stats.slow_frames, stats.failed_frames,
-             static_cast<uint32_t>(stats.interval_us / intervals), interval_spread.p50, interval_spread.p95,
-             interval_spread.p99, stats.max_interval_us, static_cast<uint32_t>(stats.render_us / frames),
-             render_spread.p50, render_spread.p95, stats.max_render_us, static_cast<uint32_t>(stats.stage_us / frames),
-             panel.frame_syncs, panel.tearing_timeouts,
-             static_cast<uint32_t>(panel.frame_syncs != 0U ? panel.tearing_wait_us / panel.frame_syncs : 0U),
-             static_cast<uint32_t>(panel.transfers != 0U ? panel.transfer_us / panel.transfers : 0U),
-             panel.max_transfer_us, panel.errors, static_cast<uint32_t>(stats.lvgl_us / frames));
-    if (panel.ui_te_samples != 0U) {
-        // begin: edge to first strip of a window that waited. beam_def: how far the scan
-        // got ahead of a window's first/last row (0 = the transfer stayed ahead). gap:
-        // average/longest pause between strips, in microseconds.
-        ESP_LOGI(kTag,
-                 "ui te windows=%" PRIu32 " early=%" PRIu32 " begin=%" PRIu32 " done=%" PRIu32 " beam_def=%" PRIu32
-                 "/%" PRIu32 " gap=%" PRIu32 "/%" PRIu32 " te_jit=%" PRIu32 " us",
-                 panel.ui_te_samples, panel.early_starts, panel.max_ui_te_to_begin_us, panel.max_ui_te_to_done_us,
-                 panel.max_head_deficit_us, panel.max_tail_deficit_us,
-                 static_cast<uint32_t>(panel.strip_gaps != 0U ? panel.strip_gap_us / panel.strip_gaps : 0U),
-                 panel.max_strip_gap_us, panel.max_te_period_deviation_us);
-    }
 }
 
 }  // namespace micropixel::platform::candis

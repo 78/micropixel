@@ -557,6 +557,19 @@ enum class SystemUiActionType {
     kPresentActionSheet,
     kDismissAppError,
     kUpdateLanguageFont,
+    // The power key was held past the board's long-press level while awake.
+    kPowerLongPress,
+    // The power menu answers with one of these two; a choice carries PowerMenuChoice
+    // in value.
+    kPowerMenuSelection,
+    kDismissPowerMenu,
+};
+
+// What the power menu offers, in the order it shows them.
+enum class PowerMenuChoice : uint32_t {
+    kPowerOff = 0U,
+    kRestart = 1U,
+    kTransportMode = 2U,
 };
 
 struct SystemUiAction final {
@@ -654,6 +667,16 @@ class SystemUi {
     virtual void ApplyBrightness(uint8_t percent) = 0;
     virtual void ApplyVolume(uint8_t percent) = 0;
     [[nodiscard]] virtual std::expected<void, SystemUiError> ShowShutdown() = 0;
+    // The power menu of a long press of the power key: a sheet over whatever is on the
+    // screen. The sink receives kPowerMenuSelection and kDismissPowerMenu. A UI without
+    // one answers kUnavailable, and the long press then has no effect.
+    [[nodiscard]] virtual std::expected<void, SystemUiError> ShowPowerMenu(SystemUiActionSink action_sink,
+                                                                           void* action_context) {
+        (void)action_sink;
+        (void)action_context;
+        return std::unexpected(SystemUiError::kUnavailable);
+    }
+    virtual void DismissPowerMenu() {}
 
    protected:
     SystemUi() = default;

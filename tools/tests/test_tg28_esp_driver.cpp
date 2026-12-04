@@ -1272,6 +1272,28 @@ void RestoreOfAProtectedDomainNeedsTheOptIn() {
     Check(FakeRegister8(kAddress, kRegChargeCurrent) == 0x02U, "the charger domain was not asked for");
 }
 
+// REG12[3] keeps BATFET closed when the PMU is powered off on the battery alone. Clear,
+// the battery is isolated, which is the state to store a device in.
+void BatfetAtPowerOffIsOneBitOfReg12() {
+    FakeClearBus();
+    Tg28Esp pmu;
+    Attach(pmu);
+    bool enabled = true;
+    Check(pmu.SetBatfetAtPowerOff(true) == ESP_ERR_INVALID_STATE, "REG12 needs the protection opt-in");
+    Check(FakeRegister8(kAddress, kRegBatfetControl) == 0x00U, "nothing was written without the opt-in");
+    Tg28Esp allowed;
+    AttachAllowingProtection(allowed);
+    Check(allowed.ReadBatfetAtPowerOff(enabled) == ESP_OK, "read REG12");
+    Check(!enabled, "bit 3 is clear after power-on");
+    Check(allowed.SetBatfetAtPowerOff(true) == ESP_OK, "keep BATFET closed when powered off");
+    Check(FakeRegister8(kAddress, kRegBatfetControl) == 0x08U, "bit 3 set, the other bits stay");
+    Check(allowed.ReadBatfetAtPowerOff(enabled) == ESP_OK, "read REG12 again");
+    Check(enabled, "bit 3 reads back set");
+    FakeSetRegister8(kAddress, kRegBatfetControl, 0x0fU);
+    Check(allowed.SetBatfetAtPowerOff(false) == ESP_OK, "isolate the battery when powered off");
+    Check(FakeRegister8(kAddress, kRegBatfetControl) == 0x07U, "only bit 3 was cleared");
+}
+
 }  // namespace
 
 int main() {
@@ -1297,6 +1319,7 @@ int main() {
     DcdcForcePwmUsesOneBitPerConverter();
     InterruptsPackThreeBanksIntoOneWord();
     PowerKeyTimingRoundTripsInItsSteps();
+    BatfetAtPowerOffIsOneBitOfReg12();
     SleepWakesOnlyFromAnArmedSleep();
     WatchdogConfiguresWithoutEnabling();
     ChgledDecodesItsThreeFields();

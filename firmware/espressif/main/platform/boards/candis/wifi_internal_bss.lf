@@ -1,0 +1,21 @@
+# The ROM MAC wake callback accesses Wi-Fi state before external RAM is ready.
+# Keep BSS and common symbols of both Wi-Fi archives in internal SRAM on Candis.
+
+[sections:candis_wifi_bss]
+entries:
+    .bss+
+    COMMON
+
+[scheme:candis_wifi_bss]
+entries:
+    candis_wifi_bss -> dram0_bss
+
+[mapping:candis_wifi_bss_pp]
+archive: libpp.a
+entries:
+    * (candis_wifi_bss)
+
+[mapping:candis_wifi_bss_net80211]
+archive: libnet80211.a
+entries:
+    * (candis_wifi_bss)

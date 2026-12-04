@@ -1,9 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/i2s_audio_sink.hpp"
 
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "es8389_codec.h"
 #include "esp_check.h"
+#include "esp_system.h"
 #include "platform/boards/candis/board_config.hpp"
 #include "platform/buses/i2c_executor.hpp"
 
@@ -44,6 +46,7 @@ Es8389AudioSink::Es8389AudioSink()
           .output_channels = 2U,
           .amplifier_active_low = false,
           .probe_before_attach = false,
+          .reserve_tx_dma = true,
       }) {}
 
 esp_err_t Es8389AudioSink::Configure(i2c_master_bus_handle_t bus, buses::I2cExecutor& executor) {
@@ -58,6 +61,21 @@ esp_err_t Es8389AudioSink::Configure(i2c_master_bus_handle_t bus, buses::I2cExec
     amplifier.pull_down_en = GPIO_PULLDOWN_DISABLE;
     ESP_RETURN_ON_ERROR(gpio_set_level(board::kAudioAmplifierEnable, 0), "candis_audio", "preset amplifier enable");
     ESP_RETURN_ON_ERROR(gpio_config(&amplifier), "candis_audio", "configure amplifier enable");
+    // Set the output latch and direction first, then release any hold left by
+    // a software restart. The enable line remains low throughout boot.
+    ESP_RETURN_ON_ERROR(gpio_hold_dis(board::kAudioAmplifierEnable), "candis_audio", "release amplifier pad hold");
+    if (g_sink == nullptr) {
+        // Local control and OTA can request a software restart outside the power menu.
+        // The menu also mutes at selection time, before Guest teardown has begun.
+        const esp_err_t hook = esp_register_shutdown_handler([] {
+            if (g_sink != nullptr) {
+                g_sink->HoldAmplifiersOff();
+            }
+        });
+        if (hook != ESP_OK) {
+            ESP_LOGW("candis_audio", "cannot register restart mute: %s", esp_err_to_name(hook));
+        }
+    }
     g_sink = this;
     return audio::I2sCodecAudioSink::Configure(bus, executor);
 }
@@ -107,6 +125,17 @@ void Es8389AudioSink::RestoreAfterSleep() {
     // Same path for a normal wake and for a refused sleep: the mute goes, and the line
     // returns to exactly what the engine wants now — not what it wanted before.
     (void)ApplyAmplifier(AmplifierWish::kBoard, false);
+}
+
+void Es8389AudioSink::HoldAmplifiersOff() {
+    const esp_err_t mute = ApplyAmplifier(AmplifierWish::kBoard, true);
+    const esp_err_t hold = mute == ESP_OK ? gpio_hold_en(board::kAudioAmplifierEnable) : mute;
+    const int level = gpio_get_level(board::kAudioAmplifierEnable);
+    if (hold != ESP_OK || level != 0) {
+        ESP_LOGE("candis_audio", "shutdown amplifier mute failed: %s, enable=%d", esp_err_to_name(hold), level);
+    } else {
+        ESP_LOGI("candis_audio", "shutdown: amplifier enable held low");
+    }
 }
 
 const audio_codec_if_t* Es8389AudioSink::CreateCodec(const audio_codec_ctrl_if_t* control,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/display/panel_transport.hpp"
 
 #include <algorithm>
@@ -23,8 +24,11 @@ constexpr int kLastColumn = static_cast<int>(board::kDisplayWidth) - 1;
 constexpr int kLastRow = static_cast<int>(board::kDisplayHeight) - 1;
 constexpr uint32_t kFrameBytes =
     static_cast<uint32_t>(board::kDisplayWidth) * static_cast<uint32_t>(board::kDisplayHeight) * 2U;
-constexpr int kUiStripRows = 32;
-static_assert(static_cast<size_t>(board::kDisplayWidth) * kUiStripRows * 2U < 32768U);
+// Two 24-row RGB565 strips leave 15 KiB more internal DMA RAM than 32-row strips.
+// SPI also needs that heap for commands submitted from the presenter's PSRAM stack.
+constexpr int kPreferredStripRows = 24;
+constexpr int kFallbackStripRows = 16;
+static_assert(static_cast<size_t>(board::kDisplayWidth) * kPreferredStripRows * 2U < 32768U);
 constexpr uint8_t kPixelFormatRgb565 = 0x55U;
 constexpr uint8_t kBrightnessModeNormal = 0x20U;
 constexpr uint8_t kTearingVBlankOnly = 0x00U;
@@ -95,8 +99,6 @@ esp_err_t PanelTransport::Command(uint8_t command, const uint8_t* data, size_t s
 void IRAM_ATTR PanelTransport::OnTearingEdge(void* argument) {
     auto& transport = *static_cast<PanelTransport*>(argument);
     const uint32_t now = static_cast<uint32_t>(esp_timer_get_time());
-    const uint32_t previous = transport.tearing_edge_us_.load(std::memory_order_relaxed);
-    transport.tearing_period_us_.store(now - previous, std::memory_order_relaxed);
     transport.tearing_edge_us_.store(now, std::memory_order_relaxed);
     transport.tearing_seen_.store(true, std::memory_order_relaxed);
     BaseType_t wake = pdFALSE;
@@ -113,7 +115,6 @@ bool IRAM_ATTR PanelTransport::OnColorDone(esp_lcd_panel_io_handle_t, esp_lcd_pa
                               transport.display_ != nullptr &&
                               esp_lv_adapter_display_notify_color_trans_done_from_isr(transport.display_);
     // The semaphore publishes the timestamp to the task that drains this transfer.
-    transport.transfer_end_us_ = esp_timer_get_time();
     BaseType_t wake = pdFALSE;
     xSemaphoreGiveFromISR(transport.transferred_, &wake);
     const bool should_yield = wake == pdTRUE || adapter_wake;
@@ -174,7 +175,7 @@ esp_err_t PanelTransport::Initialize() {
     ESP_RETURN_ON_FALSE(lock_ != nullptr && tearing_ != nullptr && transferred_ != nullptr, ESP_ERR_NO_MEM, kTag,
                         "allocate panel synchronization objects");
 
-    for (const int rows : {kUiStripRows, kUiStripRows / 2}) {
+    for (const int rows : {kPreferredStripRows, kFallbackStripRows}) {
         const size_t bytes = static_cast<size_t>(board::kDisplayWidth) * static_cast<size_t>(rows) * 2U;
         for (uint8_t*& strip : dma_strips_) {
             strip = static_cast<uint8_t*>(heap_caps_aligned_alloc(64U, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
@@ -273,44 +274,10 @@ esp_err_t PanelTransport::BindDisplay(lv_display_t* display) {
     return status;
 }
 
-void PanelTransport::TakeStats(PanelStats& stats) {
-    if (!Take(lock_)) {
-        stats = {};
-        return;
-    }
-    stats = stats_;
-    stats_ = {};
-    (void)xSemaphoreGive(lock_);
-}
-
-bool PanelTransport::WaitTearingEdge() {
-    const int64_t started_us = esp_timer_get_time();
-    // An edge signalled before this frame was ready belongs to the previous frame.
+void PanelTransport::WaitTearingEdge() {
     while (xSemaphoreTake(tearing_, 0) == pdTRUE) {
     }
-    const bool edged = xSemaphoreTake(tearing_, pdMS_TO_TICKS(kTearingTimeoutMs) + 1U) == pdTRUE;
-    const int64_t completed_us = esp_timer_get_time();
-    if (edged) {
-        ++stats_.tearing_edges;
-        RecordTearingPeriod();
-    }
-    stats_.tearing_wait_us += static_cast<uint64_t>(completed_us - started_us);
-    ++stats_.frame_syncs;
-    if (!edged) {
-        // The panel is not producing TE (asleep or misconfigured); never block on it.
-        ++stats_.tearing_timeouts;
-    }
-    return edged;
-}
-
-void PanelTransport::RecordTearingPeriod() {
-    const uint32_t period = tearing_period_us_.load(std::memory_order_relaxed);
-    // Only two consecutive edges measure the panel; the first after a pause is skipped.
-    if (period < kFrameUs / 2U || period > kFrameUs * 2U) {
-        return;
-    }
-    const uint32_t deviation = period > kFrameUs ? period - kFrameUs : kFrameUs - period;
-    stats_.max_te_period_deviation_us = std::max(stats_.max_te_period_deviation_us, deviation);
+    (void)xSemaphoreTake(tearing_, pdMS_TO_TICKS(kTearingTimeoutMs) + 1U);
 }
 
 bool PanelTransport::StartOnRecentEdge(int y2) {
@@ -325,10 +292,6 @@ bool PanelTransport::StartOnRecentEdge(int y2) {
     // The edge just used must not pass for a fresh one in a later window.
     while (xSemaphoreTake(tearing_, 0) == pdTRUE) {
     }
-    ++stats_.tearing_edges;
-    ++stats_.frame_syncs;
-    ++stats_.early_starts;
-    RecordTearingPeriod();
     return true;
 }
 
@@ -348,7 +311,6 @@ esp_err_t PanelTransport::QueueWindow(int x1, int y1, int x2, int y2, const void
     }
     const size_t bytes = static_cast<size_t>(x2 - x1) * static_cast<size_t>(y2 - y1) * 2U;
     notify_adapter_.store(last_window, std::memory_order_release);
-    submit_started_us_ = esp_timer_get_time();
     const esp_err_t status =
         esp_lcd_panel_io_tx_color(io_, (kPanelQuadData << 24) | (LCD_CMD_RAMWR << 8), pixels, bytes);
     if (status == ESP_OK) {
@@ -364,7 +326,6 @@ esp_err_t PanelTransport::SendStagedWindow(int x1, int y1, int x2, int y2, const
     const size_t row_bytes = static_cast<size_t>(x2 - x1) * 2U;
     const size_t stride = source_stride == 0U ? row_bytes : source_stride;
     const auto* source = static_cast<const uint8_t*>(pixels);
-    window_synced_ = false;
     size_t slot = 0U;
     int bottom = y2;
     int top = std::max(y1, bottom - strip_rows);
@@ -388,38 +349,18 @@ esp_err_t PanelTransport::SendStagedWindow(int x1, int y1, int x2, int y2, const
     // The address does not depend on the tearing edge. Sending it before the wait
     // leaves only the colour data to start once the edge is there.
     esp_err_t status = AddressWindow(x1, top, x2, bottom);
-    bool early_start = false;
-    if (status == ESP_OK && sync_to_frame) {
-        early_start = StartOnRecentEdge(y2);
-        window_synced_ = early_start || WaitTearingEdge();
-        if (window_synced_) {
-            window_edge_us_ = tearing_edge_us_.load(std::memory_order_relaxed);
-        }
+    if (status == ESP_OK && sync_to_frame && !StartOnRecentEdge(y2)) {
+        WaitTearingEdge();
     }
-    int64_t first_submit_us = 0;
-    uint64_t gap_total_us = 0U;
-    uint32_t gap_count = 0U;
-    uint32_t max_gap_us = 0U;
     for (bool first = true; status == ESP_OK;) {
         ESP_RETURN_ON_ERROR(WaitForTransfer(), kTag, "finish previous panel strip");
-        // A short strip can complete before this task runs again, so keep the end of
-        // the previous one before the next queue lets the ISR overwrite it.
-        const int64_t previous_end_us = transfer_end_us_;
         // LVGL already released its draw buffer after writing the live UI shadow.
         // The first strip was addressed above; a later one only after the bus is free.
         status = QueueWindow(x1, top, x2, bottom, dma_strips_[slot], !ui_staged && top == y1, !first);
         if (status != ESP_OK) {
             break;
         }
-        if (first) {
-            first = false;
-            first_submit_us = submit_started_us_;
-        } else {
-            const uint32_t gap_us = static_cast<uint32_t>(submit_started_us_ - previous_end_us);
-            gap_total_us += gap_us;
-            ++gap_count;
-            max_gap_us = std::max(max_gap_us, gap_us);
-        }
+        first = false;
         if (top == y1) {
             break;
         }
@@ -430,27 +371,6 @@ esp_err_t PanelTransport::SendStagedWindow(int x1, int y1, int x2, int y2, const
     }
     if (status == ESP_OK) {
         status = WaitForTransfer();
-    }
-    if (status == ESP_OK && window_synced_) {
-        const uint32_t begin_age = static_cast<uint32_t>(first_submit_us) - window_edge_us_;
-        const uint32_t done_age = static_cast<uint32_t>(transfer_end_us_) - window_edge_us_;
-        if (ui_staged) {
-            ++stats_.ui_te_samples;
-            // An early start counts its edge age; only a wait measures the wake-up.
-            if (!early_start) {
-                stats_.max_ui_te_to_begin_us = std::max(stats_.max_ui_te_to_begin_us, begin_age);
-            }
-            stats_.max_ui_te_to_done_us = std::max(stats_.max_ui_te_to_done_us, done_age);
-        }
-        const uint32_t head_arrival = ScanArrivalUs(y2 - 1);
-        const uint32_t tail_arrival = ScanArrivalUs(y1);
-        stats_.max_head_deficit_us =
-            std::max(stats_.max_head_deficit_us, begin_age > head_arrival ? begin_age - head_arrival : 0U);
-        stats_.max_tail_deficit_us =
-            std::max(stats_.max_tail_deficit_us, done_age > tail_arrival ? done_age - tail_arrival : 0U);
-        stats_.max_strip_gap_us = std::max(stats_.max_strip_gap_us, max_gap_us);
-        stats_.strip_gap_us += gap_total_us;
-        stats_.strip_gaps += gap_count;
     }
     return status;
 }
@@ -469,24 +389,10 @@ esp_err_t PanelTransport::SubmitWindow(int x1, int y1, int x2, int y2, const voi
     esp_err_t status = sleeping_ ? ESP_ERR_INVALID_STATE : WaitForTransfer();
     if (status == ESP_OK) {
         if (source != WindowSource::kUiShadow) {
-            const bool guest_window = source == WindowSource::kGuestFrame;
-            const int64_t started_us = esp_timer_get_time();
             status = SendStagedWindow(x1, y1, x2, y2, pixels, source, sync == FrameSync::kTearingEdge && visible_,
                                       source_stride);
-            if (guest_window) {
-                const uint32_t elapsed_us = static_cast<uint32_t>(esp_timer_get_time() - started_us);
-                stats_.max_guest_window_us = std::max(stats_.max_guest_window_us, elapsed_us);
-                if (status == ESP_OK && window_synced_) {
-                    ++stats_.guest_te_samples;
-                    stats_.max_guest_te_to_done_us = std::max(
-                        stats_.max_guest_te_to_done_us, static_cast<uint32_t>(transfer_end_us_) - window_edge_us_);
-                }
-            }
         } else {
             status = QueueWindow(x1, y1, x2, y2, pixels, true, true);
-        }
-        if (status != ESP_OK) {
-            ++stats_.errors;
         }
     }
     (void)xSemaphoreGive(lock_);
@@ -507,15 +413,9 @@ esp_err_t PanelTransport::WaitForTransfer() {
         return ESP_OK;
     }
     if (xSemaphoreTake(transferred_, pdMS_TO_TICKS(kTransferTimeoutMs) + 1U) != pdTRUE) {
-        ++stats_.errors;
         ESP_LOGW(kTag, "previous window did not complete within %" PRIu32 " ms", kTransferTimeoutMs);
         return ESP_ERR_TIMEOUT;
     }
-    const uint32_t elapsed_us = static_cast<uint32_t>(transfer_end_us_ - submit_started_us_);
-    ++stats_.transfers;
-    stats_.transferred_bytes += pending_bytes_;
-    stats_.transfer_us += elapsed_us;
-    stats_.max_transfer_us = std::max(stats_.max_transfer_us, elapsed_us);
     pending_bytes_ = 0U;
     return ESP_OK;
 }
@@ -566,7 +466,6 @@ esp_err_t PanelTransport::SetSleeping(bool sleeping) {
             // while the framebuffer itself was correct.
             status = ApplyPanelParameters();
             tearing_seen_.store(false, std::memory_order_relaxed);
-            window_synced_ = false;
         } else {
             status = WaitForTransfer();
         }

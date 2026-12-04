@@ -20,6 +20,7 @@ SystemShell::SystemShell(SystemUi& ui) : ui_(ui) {
 
 SystemShell::~SystemShell() {
     ui_.StopWatchingGuestActions(this);
+    ui_.DismissPowerMenu();
     ui_.LeaveStatusLayer(0U);
     ui_.LeaveWifiSettings();
     ui_.LeaveAppManagement();
@@ -73,6 +74,13 @@ std::optional<SystemUiAction> SystemShell::PollAction(TickType_t timeout) {
                 continue;
             }
             action.timestamp_us = power_button_timestamp_us_.load(std::memory_order_acquire);
+        } else if (action.type == SystemUiActionType::kPowerLongPress) {
+            power_long_press_queued_.store(false, std::memory_order_release);
+            if (!power_long_press_pending_.load(std::memory_order_acquire)) {
+                receive_timeout = 0U;
+                continue;
+            }
+            action.timestamp_us = power_long_press_timestamp_us_.load(std::memory_order_acquire);
         } else if (action.type == SystemUiActionType::kPowerOffRequested) {
             power_off_queued_.store(false, std::memory_order_release);
             if (!power_off_pending_.load(std::memory_order_acquire)) {
@@ -104,6 +112,9 @@ std::optional<SystemUiAction> SystemShell::PollAction(TickType_t timeout) {
         QueuePendingUserActivity();
         if (action.type != SystemUiActionType::kPowerButtonPressed) {
             QueuePendingPowerButton();
+        }
+        if (action.type != SystemUiActionType::kPowerLongPress) {
+            QueuePendingPowerLongPress();
         }
         if (action.type != SystemUiActionType::kPowerOffRequested) {
             QueuePendingPowerOff();
@@ -263,6 +274,30 @@ std::expected<void, SystemUiError> SystemShell::ShowShutdown() {
     return ui_.ShowShutdown();
 }
 
+std::expected<void, SystemUiError> SystemShell::ShowPowerMenu() { return ui_.ShowPowerMenu(ReceiveAction, this); }
+
+void SystemShell::DismissPowerMenu() { ui_.DismissPowerMenu(); }
+
+bool SystemShell::NotifyPowerLongPress(uint64_t timestamp_us) {
+    if (action_queue_ == nullptr) {
+        return false;
+    }
+    // A hold is not a click: it takes no part in the flag that keeps one power request
+    // at a time, because the menu it opens is closed by the next click.
+    power_long_press_timestamp_us_.store(timestamp_us, std::memory_order_release);
+    power_long_press_pending_.store(true, std::memory_order_release);
+    QueuePendingPowerLongPress();
+    return true;
+}
+
+bool SystemShell::PowerLongPressPending() const { return power_long_press_pending_.load(std::memory_order_acquire); }
+
+bool SystemShell::ConsumePowerLongPress() {
+    const bool pending = power_long_press_pending_.exchange(false, std::memory_order_acq_rel);
+    power_long_press_queued_.store(false, std::memory_order_release);
+    return pending;
+}
+
 bool SystemShell::NotifyPowerButtonPressed(uint64_t timestamp_us) {
     if (action_queue_ == nullptr) {
         return false;
@@ -303,7 +338,9 @@ bool SystemShell::ConsumePowerOffRequested() {
     return pending;
 }
 
-bool SystemShell::PowerTransitionRequested() const { return power_transition_pending_.load(std::memory_order_acquire); }
+bool SystemShell::PowerTransitionRequested() const {
+    return power_transition_pending_.load(std::memory_order_acquire) || PowerLongPressPending();
+}
 
 bool SystemShell::PowerButtonPressed() const { return power_button_pending_.load(std::memory_order_acquire); }
 
@@ -391,6 +428,20 @@ void SystemShell::QueuePendingPowerButton() {
     };
     if (xQueueSend(action_queue_, &action, 0U) != pdTRUE) {
         power_button_queued_.store(false, std::memory_order_release);
+    }
+}
+
+void SystemShell::QueuePendingPowerLongPress() {
+    if (action_queue_ == nullptr || !power_long_press_pending_.load(std::memory_order_acquire) ||
+        power_long_press_queued_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    const SystemUiAction action{
+        .type = SystemUiActionType::kPowerLongPress,
+        .timestamp_us = power_long_press_timestamp_us_.load(std::memory_order_acquire),
+    };
+    if (xQueueSend(action_queue_, &action, 0U) != pdTRUE) {
+        power_long_press_queued_.store(false, std::memory_order_release);
     }
 }
 
@@ -525,6 +576,7 @@ void SystemShell::ResetActionQueue() {
         network_switch_action_overflow_.reset();
     }
     power_button_queued_.store(false, std::memory_order_release);
+    power_long_press_queued_.store(false, std::memory_order_release);
     power_off_queued_.store(false, std::memory_order_release);
     wifi_state_change_queued_.store(false, std::memory_order_release);
     battery_state_change_queued_.store(false, std::memory_order_release);
@@ -532,6 +584,7 @@ void SystemShell::ResetActionQueue() {
     remote_command_queued_.store(false, std::memory_order_release);
     user_activity_queued_.store(false, std::memory_order_release);
     QueuePendingPowerButton();
+    QueuePendingPowerLongPress();
     QueuePendingPowerOff();
     QueuePendingWifiStateChange();
     QueuePendingBatteryStateChange();

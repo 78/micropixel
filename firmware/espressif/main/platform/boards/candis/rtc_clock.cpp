@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/rtc_clock.hpp"
 
 #include <sys/time.h>

@@ -32,6 +32,16 @@ constexpr uint32_t kPcmVoiceCount = kMaxCompressedPlaybacks + kMaxGuestPcmStream
 constexpr uint32_t kAudioTaskStackSize = 4096U;
 constexpr BaseType_t kAudioTaskCore = task_policy::kSystemCore;
 constexpr uint32_t kAudioIdleGraceMs = 10000U;
+constexpr uint32_t kOutputRetryDelayMs = 250U;
+// Automatic retries for one playback request. A sink that takes each attempt and then
+// fails on a later block used to be started again for as long as the request lasted, and
+// with it the codec rail on boards that power the codec per request (observed: four power
+// cycles for one foreground request). One retry is kept for the transient failure; the
+// budget is replenished only by output that ran for a while, so a request that keeps
+// failing from the start is given up until the next one.
+constexpr uint32_t kOutputRetryBudget = 1U;
+constexpr uint32_t kOutputStableChunks = 256U;
+constexpr uint32_t kPowerOffRetryDelayMs = 2000U;
 
 // The BOX-3 mute GPIO ISR writes only this gate. It must not enter State(),
 // follow board pointers, initialize objects, or touch mixer/PSRAM buffers.
@@ -41,13 +51,14 @@ enum class EngineState : uint8_t {
     kStopped,
     kInitializing,
     kReady,
-    kFailed,
+    kOutputUnavailable,
 };
 
 struct PcmVoice final {
     device::PcmSource source{};
     uint32_t token{};
     uint32_t generation{};
+    uint32_t completion_owner{};
     uint16_t volume_per_mille{};
     bool active{};
     bool paused{};
@@ -66,6 +77,9 @@ struct AudioEngineState final {
     PcmVoice pcm_voices[kPcmVoiceCount]{};
     device::PcmCompletionSink pcm_completion_sink{};
     void* pcm_completion_context{};
+    bool delivering_completion{};
+    void* delivery_context{};
+    uint32_t completion_owner{};
     AudioOutputPeripheral* sink{};
     AudioPowerController* power_controller{};
     uint32_t sample_rate{};
@@ -90,11 +104,16 @@ PcmVoice* FindPcmVoiceLocked(device::PcmStreamHandle handle) {
     return voice.active && PcmHandle(encoded_index - 1U, voice.generation) == handle ? &voice : nullptr;
 }
 
+struct ChunkCompletion final {
+    device::PcmStreamHandle handle{};
+    int32_t status{};
+};
+
 struct AudioChunkState final {
     bool rendered_audio{};
     bool active_after{};
     uint32_t completion_count{};
-    device::PcmCompletion completions[kPcmVoiceCount]{};
+    ChunkCompletion completions[kPcmVoiceCount]{};
 };
 
 struct AudioTaskBuffers final {
@@ -153,20 +172,18 @@ AudioChunkState FillAudioChunk(AudioTaskBuffers& buffers) {
                 voice.source.read(voice.source.context, buffers.pcm_samples[index], kFramesPerChunk);
             if (read.frames > kFramesPerChunk) {
                 chunk.completions[chunk.completion_count++] = {
-                    .token = voice.token,
+                    .handle = PcmHandle(index, voice.generation),
                     .status = MICROPIXEL_STATUS_INTERNAL,
                 };
-                voice.active = false;
                 continue;
             }
             pcm_frames[index] = read.frames;
             pcm_volumes[index] = voice.volume_per_mille;
             if (read.finished) {
                 chunk.completions[chunk.completion_count++] = {
-                    .token = voice.token,
+                    .handle = PcmHandle(index, voice.generation),
                     .status = MICROPIXEL_STATUS_OK,
                 };
-                voice.active = false;
             }
         }
         for (uint32_t frame = 0U; frame < kFramesPerChunk; ++frame) {
@@ -200,19 +217,63 @@ AudioChunkState FillAudioChunk(AudioTaskBuffers& buffers) {
     return chunk;
 }
 
-void DeliverCompletions(const AudioChunkState& chunk) {
+// Retire the handle before calling out. The source callback shares the read/StopPcm
+// fence. The completion sink may call back into the engine and runs outside that lock.
+void FinishVoiceLocked(PcmVoice& voice, int32_t status) {
+    const device::PcmSource source = voice.source;
+    const device::PcmCompletion event{.token = voice.token, .status = status};
+    voice.active = false;
+    voice.source = {};
+    if (status != MICROPIXEL_STATUS_OK && source.output_failed != nullptr) {
+        source.output_failed(source.context);
+        return;
+    }
+    const auto sink = State().pcm_completion_sink;
+    if (sink == nullptr || voice.completion_owner != State().completion_owner) {
+        return;
+    }
+    void* context = State().pcm_completion_context;
+    State().delivery_context = context;
+    State().delivering_completion = true;
+    (void)xSemaphoreGive(State().voices_mutex);
+    sink(context, event);
+    (void)xSemaphoreTake(State().voices_mutex, portMAX_DELAY);
+    State().delivering_completion = false;
+}
+
+void DeliverCompletions(const AudioChunkState& chunk, esp_err_t write_status) {
     if (chunk.completion_count == 0U || xSemaphoreTake(State().voices_mutex, portMAX_DELAY) != pdTRUE) {
         return;
     }
-    const device::PcmCompletionSink sink = State().pcm_completion_sink;
-    void* context = State().pcm_completion_context;
-    (void)xSemaphoreGive(State().voices_mutex);
-    if (sink == nullptr) {
-        return;
-    }
     for (uint32_t index = 0U; index < chunk.completion_count; ++index) {
-        sink(context, chunk.completions[index]);
+        const ChunkCompletion& completion = chunk.completions[index];
+        // The Guest may have stopped this stream and reused its slot during Write().
+        if (auto* voice = FindPcmVoiceLocked(completion.handle)) {
+            FinishVoiceLocked(
+                *voice, write_status == ESP_OK ? completion.status : static_cast<int32_t>(MICROPIXEL_STATUS_INTERNAL));
+        }
     }
+    (void)xSemaphoreGive(State().voices_mutex);
+}
+
+void FailOutputVoices() {
+    (void)xSemaphoreTake(State().voices_mutex, portMAX_DELAY);
+    State().engine_state.store(EngineState::kOutputUnavailable, std::memory_order_release);
+    for (SynthVoice& voice : State().voices) {
+        voice.active = false;
+    }
+    // A completion callback can release and reuse a slot. Only retire voices
+    // present when this output failed.
+    device::PcmStreamHandle handles[kPcmVoiceCount]{};
+    for (uint32_t i = 0; i < kPcmVoiceCount; ++i) {
+        handles[i] = PcmHandle(i, State().pcm_voices[i].generation);
+    }
+    for (const auto handle : handles) {
+        if (auto* voice = FindPcmVoiceLocked(handle)) {
+            FinishVoiceLocked(*voice, MICROPIXEL_STATUS_INTERNAL);
+        }
+    }
+    (void)xSemaphoreGive(State().voices_mutex);
 }
 
 void NotifyAudioTask() {
@@ -222,103 +283,161 @@ void NotifyAudioTask() {
     }
 }
 
-void AudioTask(void* argument) {
-    auto& sink = *static_cast<AudioOutputPeripheral*>(argument);
-    auto* buffers = static_cast<AudioTaskBuffers*>(
-        heap_caps_calloc(1U, sizeof(AudioTaskBuffers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (buffers == nullptr) {
-        State().engine_state.store(EngineState::kFailed, std::memory_order_release);
-        ESP_LOGE(kTag, "unable to allocate audio task buffers in PSRAM");
-        vTaskDelete(nullptr);
-        return;
-    }
-    AudioPowerController* power_controller = State().power_controller;
-    bool sink_initialized = false;
-    esp_err_t status = power_controller == nullptr ? sink.Initialize() : ESP_OK;
-    sink_initialized = status == ESP_OK && power_controller == nullptr;
-    if (status != ESP_OK) {
-        State().engine_state.store(EngineState::kFailed, std::memory_order_release);
-        ESP_LOGE(kTag, "%s initialization failed: %s", sink.Name(), esp_err_to_name(status));
-        sink.Shutdown();
-        heap_caps_free(buffers);
-        vTaskDelete(nullptr);
-        return;
+// Only the audio worker owns the sink and its rail, including partial initialization.
+struct OutputSession final {
+    AudioOutputPeripheral& sink;
+    AudioPowerController* power;
+    bool initialized{};
+    bool power_off_pending{};
+
+    esp_err_t PowerOff() {
+        if (!power_off_pending) {
+            return ESP_OK;
+        }
+        const esp_err_t status = power->PowerOffAudio();
+        power_off_pending = status != ESP_OK;
+        if (power_off_pending) {
+            ESP_LOGE(kTag, "%s power-off failed: %s", sink.Name(), esp_err_to_name(status));
+        }
+        return status;
     }
 
+    esp_err_t Open() {
+        if (initialized) {
+            return ESP_OK;
+        }
+        if (power != nullptr) {
+            power_off_pending = true;
+            const esp_err_t status = power->PowerOnAudio();
+            if (status != ESP_OK) {
+                ESP_LOGE(kTag, "%s power-on failed: %s", sink.Name(), esp_err_to_name(status));
+                return status;
+            }
+        }
+        const esp_err_t status = sink.Initialize();
+        if (status != ESP_OK) {
+            ESP_LOGE(kTag, "%s initialization failed: %s", sink.Name(), esp_err_to_name(status));
+            sink.Shutdown();
+            return status;
+        }
+        initialized = true;
+        return ESP_OK;
+    }
+
+    esp_err_t Close() {
+        if (initialized) {
+            sink.Shutdown();
+            initialized = false;
+        }
+        return PowerOff();
+    }
+};
+
+esp_err_t StreamOutput(AudioOutputPeripheral& sink, AudioTaskBuffers& buffers, bool first_transition,
+                       bool& wrote_frames, uint32_t& chunks_written) {
+    esp_err_t status = sink.Start(buffers.output_frames, kFramesPerChunk);
+    if (status != ESP_OK) {
+        return status;
+    }
     State().engine_state.store(EngineState::kReady, std::memory_order_release);
-    ESP_LOGI(kTag, "audio ready: sink=%s, %lu Hz, %u synth voices, core=%d", sink.Name(),
-             static_cast<unsigned long>(State().sample_rate), kMaxVoices, xPortGetCoreID());
-    bool first_output_transition = true;
-    while (status == ESP_OK) {
-        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (!HasOutputDemand()) {
-            continue;
+    if (first_transition) {
+        ESP_LOGI(kTag, "audio output started for foreground App");
+    }
+    const uint32_t idle_grace_chunks =
+        (kAudioIdleGraceMs * State().sample_rate + kFramesPerChunk * 1000U - 1U) / (kFramesPerChunk * 1000U);
+    uint32_t idle_chunks = 0U;
+    for (;;) {
+        const AudioChunkState chunk = FillAudioChunk(buffers);
+        status = sink.Write(buffers.output_frames, kFramesPerChunk);
+        DeliverCompletions(chunk, status);
+        if (status != ESP_OK) {
+            return status;
         }
-        if (power_controller != nullptr) {
-            status = power_controller->PowerOnAudio();
+        wrote_frames = true;
+        ++chunks_written;
+        const bool app_foreground = AppKeepsOutputActive();
+        const bool playable_voice = HasPlayableVoice();
+        idle_chunks = NextAudioIdleChunkCount(idle_chunks, app_foreground, chunk.rendered_audio,
+                                              chunk.active_after || playable_voice);
+        if (ShouldStopAudioOutput(app_foreground, idle_chunks, idle_grace_chunks, playable_voice)) {
+            return ESP_OK;
+        }
+    }
+}
+
+void AudioTask(void* argument) {
+    auto& buffers = *static_cast<AudioTaskBuffers*>(argument);
+    OutputSession output{*State().sink, State().power_controller};
+    bool startup = true;
+    bool retry = false;
+    bool first_transition = true;
+    uint32_t retries_left = kOutputRetryBudget;
+    for (;;) {
+        if (!startup) {
+            (void)ulTaskNotifyTake(pdTRUE, retry || output.power_off_pending ? 0U : portMAX_DELAY);
+        }
+        // A failed rollback retains rail ownership. Finish it before any new
+        // initialization, including when the App suspended during the delay.
+        while (output.PowerOff() != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(kPowerOffRetryDelayMs));
+        }
+        // Woken for a new request, not for a retry of the last one.
+        if (!retry) {
+            retries_left = kOutputRetryBudget;
+        }
+
+        const bool demand = HasOutputDemand();
+        esp_err_t status = ESP_OK;
+        bool wrote_frames = false;
+        uint32_t chunks_written = 0U;
+        if (demand || (startup && output.power == nullptr)) {
+            status = output.Open();
+        }
+        if (startup && status == ESP_OK) {
+            State().engine_state.store(EngineState::kReady, std::memory_order_release);
+            ESP_LOGI(kTag, "audio ready: sink=%s, %lu Hz, %u synth voices, core=%d", output.sink.Name(),
+                     static_cast<unsigned long>(State().sample_rate), kMaxVoices, static_cast<int>(kAudioTaskCore));
+        }
+        startup = false;
+        // Power-up and codec setup can block while the foreground App suspends.
+        if (status == ESP_OK && demand && HasOutputDemand()) {
+            status = StreamOutput(output.sink, buffers, first_transition, wrote_frames, chunks_written);
+            if (status == ESP_OK && output.power == nullptr) {
+                status = output.sink.Stop();
+            }
+        }
+        if (status != ESP_OK || (demand && output.power != nullptr)) {
+            const esp_err_t close_status = output.Close();
             if (status == ESP_OK) {
-                status = sink.Initialize();
-                sink_initialized = status == ESP_OK;
-                if (status != ESP_OK) {
-                    sink.Shutdown();
-                }
-            }
-            if (status != ESP_OK) {
-                ESP_LOGE(kTag, "%s on-demand initialization failed: %s", sink.Name(), esp_err_to_name(status));
-                break;
+                status = close_status;
             }
         }
-        status = sink.Start(buffers->output_frames, kFramesPerChunk);
-        if (status == ESP_OK && first_output_transition) {
-            ESP_LOGI(kTag, "audio output started for foreground App");
-        }
-        uint32_t idle_chunks = 0U;
-        while (status == ESP_OK) {
-            const AudioChunkState chunk = FillAudioChunk(*buffers);
-            status = sink.Write(buffers->output_frames, kFramesPerChunk);
-            if (status != ESP_OK) {
-                ESP_LOGE(kTag, "%s mixer stopped: %s", sink.Name(), esp_err_to_name(status));
-                break;
-            }
-            DeliverCompletions(chunk);
-            const bool app_foreground = AppKeepsOutputActive();
-            const bool playable_voice = HasPlayableVoice();
-            idle_chunks = NextAudioIdleChunkCount(idle_chunks, app_foreground, chunk.rendered_audio,
-                                                  chunk.active_after || playable_voice);
-            const uint32_t idle_grace_chunks =
-                (kAudioIdleGraceMs * State().sample_rate + kFramesPerChunk * 1000U - 1U) / (kFramesPerChunk * 1000U);
-            if (!ShouldStopAudioOutput(app_foreground, idle_chunks, idle_grace_chunks, playable_voice)) {
-                continue;
-            }
-            if (power_controller != nullptr) {
-                // Shutdown closes the codec and disables I2S exactly once
-                // before its rail is removed. A persistent sink instead uses
-                // Stop() so it can be restarted without reconstruction.
-                sink.Shutdown();
-                sink_initialized = false;
-                status = power_controller->PowerOffAudio();
-            } else {
-                status = sink.Stop();
-            }
-            if (status == ESP_OK && first_output_transition) {
+        if (status == ESP_OK) {
+            if (wrote_frames && first_transition) {
                 ESP_LOGI(kTag, "audio output returned to idle after %lu ms grace",
                          static_cast<unsigned long>(kAudioIdleGraceMs));
-                first_output_transition = false;
+                first_transition = false;
             }
-            break;
+            retry = false;
+        } else {
+            ESP_LOGE(kTag, "%s output failed: %s", output.sink.Name(), esp_err_to_name(status));
+            FailOutputVoices();
+            vTaskDelay(pdMS_TO_TICKS(kOutputRetryDelayMs));
+            // Output that ran for a while before it failed belongs to a request that was
+            // being served: it gets the budget of a new one.
+            if (chunks_written >= kOutputStableChunks) {
+                retries_left = kOutputRetryBudget;
+            }
+            // Automatic retries while the budget and the demand last; then sleep until the
+            // next foreground or playback request.
+            retry = retries_left > 0U;
+            if (retry) {
+                --retries_left;
+            } else {
+                ESP_LOGE(kTag, "%s output kept failing; waiting for the next request", output.sink.Name());
+            }
         }
     }
-    State().engine_state.store(EngineState::kFailed, std::memory_order_release);
-    State().task.store(nullptr, std::memory_order_release);
-    ESP_LOGE(kTag, "%s output failed: %s", sink.Name(), esp_err_to_name(status));
-    if (sink_initialized) {
-        sink.Shutdown();
-    }
-    if (power_controller != nullptr) {
-        (void)power_controller->PowerOffAudio();
-    }
-    heap_caps_free(buffers);
-    vTaskDelete(nullptr);
 }
 
 }  // namespace
@@ -332,6 +451,14 @@ esp_err_t AudioEngine::Initialize(AudioOutputPeripheral& sink, uint32_t sample_r
     if (State().voices_mutex == nullptr) {
         return ESP_ERR_NO_MEM;
     }
+    auto* buffers = static_cast<AudioTaskBuffers*>(
+        heap_caps_calloc(1U, sizeof(AudioTaskBuffers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (buffers == nullptr) {
+        ESP_LOGE(kTag, "unable to allocate audio task buffers in PSRAM");
+        vSemaphoreDelete(State().voices_mutex);
+        State().voices_mutex = nullptr;
+        return ESP_ERR_NO_MEM;
+    }
     State().sink = &sink;
     State().power_controller = power_controller;
     State().sample_rate = sample_rate;
@@ -340,17 +467,17 @@ esp_err_t AudioEngine::Initialize(AudioOutputPeripheral& sink, uint32_t sample_r
     TaskHandle_t task = nullptr;
 #ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
     const BaseType_t task_created = xTaskCreatePinnedToCoreWithCaps(
-        AudioTask, "micropixel_audio", kAudioTaskStackSize, State().sink, task_policy::kAudioPriority, &task,
-        kAudioTaskCore, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        AudioTask, "micropixel_audio", kAudioTaskStackSize, buffers, task_policy::kAudioPriority, &task, kAudioTaskCore,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
-    const BaseType_t task_created =
-        xTaskCreatePinnedToCore(AudioTask, "micropixel_audio", kAudioTaskStackSize, State().sink,
-                                task_policy::kAudioPriority, &task, kAudioTaskCore);
+    const BaseType_t task_created = xTaskCreatePinnedToCore(AudioTask, "micropixel_audio", kAudioTaskStackSize, buffers,
+                                                            task_policy::kAudioPriority, &task, kAudioTaskCore);
 #endif
     if (task_created != pdPASS) {
-        State().engine_state.store(EngineState::kStopped, std::memory_order_release);
+        heap_caps_free(buffers);
         vSemaphoreDelete(State().voices_mutex);
         State().voices_mutex = nullptr;
+        State().engine_state.store(EngineState::kStopped, std::memory_order_release);
         return ESP_ERR_NO_MEM;
     }
     State().task.store(task, std::memory_order_release);
@@ -369,9 +496,7 @@ int32_t AudioEngine::GetInfo(micropixel_audio_info_t& info) {
     if (state == EngineState::kStopped) {
         return MICROPIXEL_STATUS_UNSUPPORTED;
     }
-    if (state == EngineState::kFailed) {
-        return MICROPIXEL_STATUS_INTERNAL;
-    }
+    // Guest services cache the mix rate at construction, including during output recovery.
     info = {};
     info.size = sizeof(info);
     info.max_voices = kMaxVoices;
@@ -394,11 +519,17 @@ int32_t AudioEngine::PlayTone(const micropixel_audio_tone_t& tone) {
     if (state == EngineState::kStopped) {
         return MICROPIXEL_STATUS_UNSUPPORTED;
     }
-    if (state == EngineState::kFailed || State().voices_mutex == nullptr) {
+    if (State().voices_mutex == nullptr) {
         return MICROPIXEL_STATUS_INTERNAL;
     }
     if (xSemaphoreTake(State().voices_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
         return MICROPIXEL_STATUS_RATE_LIMITED;
+    }
+    if (State().engine_state.load(std::memory_order_acquire) == EngineState::kOutputUnavailable &&
+        AppKeepsOutputActive()) {
+        (void)xSemaphoreGive(State().voices_mutex);
+        NotifyAudioTask();
+        return MICROPIXEL_STATUS_INTERNAL;
     }
     SynthVoice* selected = nullptr;
     for (SynthVoice& voice : State().voices) {
@@ -426,11 +557,17 @@ int32_t AudioEngine::StartPcm(const device::PcmSource& source, uint32_t token, u
     if (state == EngineState::kStopped) {
         return MICROPIXEL_STATUS_UNSUPPORTED;
     }
-    if (state == EngineState::kFailed || State().voices_mutex == nullptr) {
+    if (State().voices_mutex == nullptr) {
         return MICROPIXEL_STATUS_INTERNAL;
     }
     if (xSemaphoreTake(State().voices_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
         return MICROPIXEL_STATUS_RATE_LIMITED;
+    }
+    if (State().engine_state.load(std::memory_order_acquire) == EngineState::kOutputUnavailable &&
+        AppKeepsOutputActive()) {
+        (void)xSemaphoreGive(State().voices_mutex);
+        NotifyAudioTask();
+        return MICROPIXEL_STATUS_INTERNAL;
     }
     PcmVoice* selected = nullptr;
     uint32_t selected_index = 0U;
@@ -453,6 +590,7 @@ int32_t AudioEngine::StartPcm(const device::PcmSource& source, uint32_t token, u
         .source = source,
         .token = token,
         .generation = generation,
+        .completion_owner = State().completion_owner,
         .volume_per_mille = volume_per_mille,
         .active = true,
         .paused = false,
@@ -510,7 +648,8 @@ int32_t AudioEngine::SetPcmVolume(device::PcmStreamHandle handle, uint16_t volum
 }
 
 int32_t AudioEngine::StopPcm(device::PcmStreamHandle handle) {
-    if (State().voices_mutex == nullptr || xSemaphoreTake(State().voices_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
+    // A successful stop fences the last read or failure callback before its owner frees the source.
+    if (State().voices_mutex == nullptr || xSemaphoreTake(State().voices_mutex, portMAX_DELAY) != pdTRUE) {
         return MICROPIXEL_STATUS_RATE_LIMITED;
     }
     PcmVoice* voice = FindPcmVoiceLocked(handle);
@@ -528,6 +667,7 @@ void AudioEngine::BindPcmCompletionSink(device::PcmCompletionSink sink, void* co
     if (State().voices_mutex == nullptr || xSemaphoreTake(State().voices_mutex, portMAX_DELAY) != pdTRUE) {
         return;
     }
+    ++State().completion_owner;
     State().pcm_completion_sink = sink;
     State().pcm_completion_context = context;
     (void)xSemaphoreGive(State().voices_mutex);
@@ -538,8 +678,17 @@ void AudioEngine::UnbindPcmCompletionSink(void* context) {
         return;
     }
     if (State().pcm_completion_context == context) {
+        ++State().completion_owner;
         State().pcm_completion_sink = nullptr;
         State().pcm_completion_context = nullptr;
+    }
+    // A returning Guest may destroy its queue immediately after unbinding.
+    // Only the audio worker delivers completions and it can unbind itself.
+    while (State().delivering_completion && State().delivery_context == context &&
+           xTaskGetCurrentTaskHandle() != State().task.load(std::memory_order_acquire)) {
+        (void)xSemaphoreGive(State().voices_mutex);
+        vTaskDelay(1U);
+        (void)xSemaphoreTake(State().voices_mutex, portMAX_DELAY);
     }
     (void)xSemaphoreGive(State().voices_mutex);
 }
@@ -549,7 +698,7 @@ int32_t AudioEngine::StopAll() {
     if (state == EngineState::kStopped) {
         return MICROPIXEL_STATUS_UNSUPPORTED;
     }
-    if (state == EngineState::kFailed || State().voices_mutex == nullptr) {
+    if (State().voices_mutex == nullptr) {
         return MICROPIXEL_STATUS_INTERNAL;
     }
     if (xSemaphoreTake(State().voices_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
@@ -572,9 +721,6 @@ int32_t AudioEngine::SuspendAll() {
     if (state == EngineState::kStopped) {
         return MICROPIXEL_STATUS_UNSUPPORTED;
     }
-    if (state == EngineState::kFailed) {
-        return MICROPIXEL_STATUS_INTERNAL;
-    }
     State().suspended.store(true, std::memory_order_release);
     State().app_foreground.store(false, std::memory_order_release);
     NotifyAudioTask();
@@ -585,9 +731,6 @@ int32_t AudioEngine::ResumeAll() {
     const EngineState state = State().engine_state.load(std::memory_order_acquire);
     if (state == EngineState::kStopped) {
         return MICROPIXEL_STATUS_UNSUPPORTED;
-    }
-    if (state == EngineState::kFailed) {
-        return MICROPIXEL_STATUS_INTERNAL;
     }
     State().suspended.store(false, std::memory_order_release);
     State().app_foreground.store(true, std::memory_order_release);

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <array>
@@ -30,12 +31,6 @@ class SensorPeripheral final : public device::SensorPeripheral {
     // Stops both channels and forgets the chip, so that a Dock that is pulled off does
     // not leave queued reads against a device that is no longer powered.
     void Release();
-
-    // Enables both sensors briefly, logs a few samples and suspends them again, so the
-
-    // first boot log shows whether the device answers and what it measures.
-
-    void LogStartupSample();
 
     [[nodiscard]] bool acceleration_available() const { return acceleration_.available(); }
     [[nodiscard]] bool angular_velocity_available() const { return angular_velocity_.available(); }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <array>
@@ -21,23 +22,6 @@ namespace micropixel::platform::candis {
 struct PanelHandle final {
     esp_lcd_panel_t base{};
     class CandisDisplayPipeline* owner{};
-};
-
-// Render and present timing of the system UI path, accumulated between log lines.
-struct RefreshStats final {
-    uint32_t frames{};
-    uint32_t intervals{};
-    uint32_t flushes{};
-    uint32_t compacted{};
-    uint32_t slow_frames{};
-    uint32_t failed_frames{};
-    uint64_t interval_us{};
-    uint64_t render_us{};
-    uint64_t lvgl_us{};
-    uint64_t stage_us{};
-    uint32_t max_interval_us{};
-    uint32_t max_render_us{};
-    uint64_t pixels{};
 };
 
 // LVGL presentation boundary of the Candis panel.
@@ -96,28 +80,16 @@ class CandisDisplayPipeline final : public lvgl::DisplayPipeline {
 
    private:
     static constexpr uint32_t kShadowAlignment = 128U;
-    static constexpr uint32_t kStatsFrames = 120U;
-    static constexpr uint32_t kBlitStatsWindows = 120U;
-    static constexpr uint32_t kSlowFrameUs = 33333U;
-    // A longer pause between frames starts a new measurement session.
-    static constexpr int64_t kSessionGapUs = 500000;
-
     struct UiWindow final {
         lv_area_t area{};
         const uint8_t* pixels{};
-        int64_t refresh_started_us{};
-        uint64_t lvgl_us{};
-        uint64_t stage_us{};
-        uint32_t flushes{};
-        uint32_t damaged_pixels{};
-        bool compacted{};
     };
 
     static void Flush(lv_display_t* display, const lv_area_t* area, uint8_t* pixels);
     static void UiSubmitEntry(void* context);
     static void RetryUiSubmission(lv_timer_t* timer);
     static void RoundArea(lv_area_t* area, void* context);
-    static void MeasureRefresh(lv_event_t* event);
+    static void StartRefresh(lv_event_t* event);
     static esp_err_t DrawBitmap(esp_lcd_panel_t* panel, int x_start, int y_start, int x_end, int y_end,
                                 const void* color_map);
     static esp_err_t DisplayOnOff(esp_lcd_panel_t* panel, bool on);
@@ -127,13 +99,11 @@ class CandisDisplayPipeline final : public lvgl::DisplayPipeline {
     [[nodiscard]] bool SyncUiRows(int32_t y1, int32_t y2);
     [[nodiscard]] esp_err_t PresentDamage();
     [[nodiscard]] esp_err_t SubmitUiWindow(const UiWindow& window, WindowSource source = WindowSource::kUiShadow);
-    void RecordUiWindow(const UiWindow& window, esp_err_t status);
     void TrySubmitUiDamage();
     void UiSubmitLoop();
     void WaitForUiSubmission();
     void StopUiSubmission();
     void ReleaseCompactionStage();
-    void LogRefreshStats(const PanelStats& panel);
 
     static CandisDisplayPipeline* flush_owner_;
 
@@ -160,28 +130,6 @@ class CandisDisplayPipeline final : public lvgl::DisplayPipeline {
     bool ui_submit_stopping_{};
     bool ui_redraw_pending_{};
     bool frame_stage_failed_{};
-    // Recorded by the submission task after startup. Guest blits drain pending
-    // UI submissions before taking over the panel and its counters.
-    RefreshStats refresh_stats_{};
-    // Per-frame intervals and render times of the current reporting windows, kept so
-    // the log line can give percentiles instead of averages only.
-    std::array<uint32_t, kStatsFrames> ui_intervals_{};
-    std::array<uint32_t, kStatsFrames> ui_render_times_{};
-    uint32_t ui_interval_samples_{};
-    uint32_t ui_render_samples_{};
-    std::array<uint32_t, kBlitStatsWindows> blit_intervals_us_{};
-    uint32_t blit_interval_samples_{};
-    int64_t refresh_started_us_{};
-    int64_t lvgl_resumed_us_{};
-    uint64_t frame_lvgl_us_{};
-    uint64_t frame_stage_us_{};
-    uint32_t frame_flushes_{};
-    int64_t frame_completed_us_{};
-    uint32_t blit_windows_{};
-    uint32_t blit_intervals_{};
-    uint32_t blit_max_interval_us_{};
-    uint64_t blit_interval_us_{};
-    int64_t blit_completed_us_{};
     esp_err_t startup_flush_error_{ESP_OK};
     bool shadow_ready_{};
     bool damage_pending_{};

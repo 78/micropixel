@@ -59,11 +59,21 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     endif()
 endif()
 
+# Board-scoped linker fragments, empty unless a board needs one. Candis keeps
+# the Wi-Fi libraries' BSS in internal RAM: the ROM's MAC wakeup, run from the
+# light sleep wake path, reads it while PSRAM is still exiting half sleep.
+set(micropixel_ldfragments "")
+if(CONFIG_MICROPIXEL_BOARD_CANDIS)
+    list(APPEND micropixel_ldfragments
+        "${CMAKE_CURRENT_LIST_DIR}/platform/boards/candis/wifi_internal_bss.lf")
+endif()
+
 idf_component_register(
     SRCS ${micropixel_sources}
     INCLUDE_DIRS "."
                  "${CMAKE_CURRENT_LIST_DIR}/../../../guest"
     REQUIRES ${micropixel_requires}
+    LDFRAGMENTS ${micropixel_ldfragments}
 )
 
 # A stable mutable font proxy is populated after lv_init and before widgets.

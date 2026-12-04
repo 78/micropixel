@@ -57,7 +57,6 @@ constexpr char kTag[] = "remote_control";
 constexpr uint32_t kTaskStackBytes = 8U * 1024U;
 constexpr uint32_t kRequestTimeoutMs = 10000U;
 constexpr size_t kMaxConcurrentAuxiliaryRequests = 10U;
-constexpr uint32_t kShutdownTimeoutMs = (kRequestTimeoutMs * 3U) + 5000U;
 constexpr uint32_t kPairingTtlMs = 5U * 60U * 1000U;
 constexpr TickType_t kPairingCountdownTicks = pdMS_TO_TICKS(1000U);
 constexpr size_t kGuestLogResponseCapacity = 48U;
@@ -623,7 +622,27 @@ bool RemoteControlAgent::Start(bool enabled) {
 #endif
 }
 
-void RemoteControlAgent::Stop() { Stop(pdMS_TO_TICKS(kShutdownTimeoutMs)); }
+std::expected<void, device::PowerError> RemoteControlAgent::EnterLowPower(device::Power& power) {
+#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+    if (task_ != nullptr) {
+        {
+            std::lock_guard lock(sleep_mutex_);
+            sleep_requested_ = true;
+        }
+        NotifyTask(kWorkNetwork);
+        const auto result = power.EnterLowPower();
+        {
+            std::lock_guard lock(sleep_mutex_);
+            sleep_requested_ = false;
+        }
+        sleep_changed_.notify_one();
+        return result;
+    }
+#endif
+    return power.EnterLowPower();
+}
+
+void RemoteControlAgent::Stop() { Stop(portMAX_DELAY); }
 
 void RemoteControlAgent::Stop(TickType_t timeout) {
     TaskHandle_t task = task_;
@@ -636,10 +655,13 @@ void RemoteControlAgent::Stop(TickType_t timeout) {
         (void)xQueueReset(command_queue_);
         (void)QueueCommand(Command{.type = CommandType::kShutdown});
     }
-    if (xSemaphoreTake(stopped_semaphore_, timeout) != pdTRUE) {
-        ESP_LOGE(kTag, "Remote Control task did not stop in time; forcing deletion");
-        notification_task_.store(nullptr, std::memory_order_release);
-        vTaskDelete(task_);
+    while (xSemaphoreTake(stopped_semaphore_, timeout) != pdTRUE) {
+        if (timeout != portMAX_DELAY) {
+            // A terminal transition can proceed. Leave the transport and its
+            // context with the worker until it acknowledges shutdown.
+            ESP_LOGW(kTag, "Remote Control shutdown is still in progress");
+            return;
+        }
     }
     task_ = nullptr;
     ReleaseTaskContext();
@@ -2658,10 +2680,8 @@ void RemoteControlAgent::TaskMain() {
             control_stream.reset();
         }
         client.reset();
-        if (async_client) {
-            async_client->Disconnect();
-            async_client.reset();
-        }
+        // The destructor joins the event loop before it closes the UDP socket.
+        async_client.reset();
         control_line_size_ = 0U;
         control_line_overflow_ = false;
         control_session_id_.fill('\0');
@@ -2829,6 +2849,12 @@ void RemoteControlAgent::TaskMain() {
     };
 
     while (!shutdown_requested_) {
+#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+        {
+            std::unique_lock lock(sleep_mutex_);
+            sleep_changed_.wait(lock, [this] { return !sleep_requested_; });
+        }
+#endif
         Command command{};
         while (xQueueReceive(command_queue_, &command, 0U) == pdTRUE) {
             process_command(command);

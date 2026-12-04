@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <array>
@@ -77,19 +78,12 @@ class PowerController final : public audio::AudioPowerController {
     [[nodiscard]] esp_err_t EnableRail(Rail rail);
     [[nodiscard]] esp_err_t DisableRail(Rail rail);
     [[nodiscard]] esp_err_t RequestPowerOff() { return pmic_.RequestPowerOff(); }
-    // Reads and logs the PMU configuration once, without writing anything:
-    // supply and charger state, rails, gauge, interrupt masks and key timing.
-    // The log is what a battery or charging question is answered from.
-    void LogDiagnostics();
     // Call once at boot, before the first rail is enabled. The output enables of the PMU
     // survive a reset of the SoC, so a reboot, or a flash followed by a reset, starts with
     // the rails the previous firmware left on. This switches every LDO and switch off, the
     // power-on state of the datasheet, and logs what was found on.
     [[nodiscard]] esp_err_t RestoreOutputDefaults();
 
-    // The audio engine treats one failure here as fatal for the whole boot (it latches
-    // kFailed and every App start then fails until a reboot), so the audio rail is
-    // re-attempted as a whole before a failure is ever reported.
     [[nodiscard]] esp_err_t PowerOnAudio() override;
     [[nodiscard]] esp_err_t PowerOffAudio() override { return DisableRail(Rail::kAudio); }
 
@@ -100,10 +94,8 @@ class PowerController final : public audio::AudioPowerController {
     // never be mistaken for a real allocation failure by callers (the audio engine latches
     // its whole subsystem off when EnableRail reports that error).
     [[nodiscard]] esp_err_t RunRetry(buses::I2cExecutor::Priority priority, Pmic::Operation operation, void* context);
-    static esp_err_t DiagnosticsEntry(void* context);
     static esp_err_t RestoreOutputsEntry(void* context);
     // I2C executor only.
-    void LogDiagnosticsOnExecutor();
     [[nodiscard]] esp_err_t RestoreOutputsOnExecutor();
 
     Pmic pmic_{};

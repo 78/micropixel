@@ -47,19 +47,14 @@ list(APPEND micropixel_requires
 # Register the private HAL dependency after main's component target exists.
 cmake_language(DEFER CALL target_link_libraries ${COMPONENT_LIB} PRIVATE idf::esp_hal_wdt)
 
-# On this IDF revision the MSPI relock after light sleep can wait forever on
-# MSPI_CAL_END, so the PSRAM PLL is retained across the sleep instead of being relocked.
-#
-# Measured on hardware (2026-12-03, light sleep, everything else down):
-#   retained, PSRAM half sleep off : 13 mA  (sleep and wake always worked)
-#   not retained                   :  5 mA  (one wake in a run hung: the board sat at
-#                                            30 mA with a dark screen until the RTC
-#                                            watchdog reset it, i.e. exactly this relock)
-# Retention is the price of a reliable wake, not a correctness fix. The ~8 mA it costs is
-# the reason CONFIG_PM_SLP_SPIRAM_HALFSLEEP_ENABLED is on: half sleep lowers the PSRAM's
-# own draw without powering the PLL down, so it does not bring the relock back.
+# This IDF revision can stall while recalibrating the PSRAM PLL on wake.
+# Apply the XTAL/MPLL retention workaround only to this board and revision.
 idf_build_get_property(candis_idf_version IDF_VER)
-if(CONFIG_SPIRAM AND candis_idf_version MATCHES "(^|g)812f3e98ca(-dirty)?$")
+# IDF_VER carries the abbreviated object name, and its length depends on how the tree was
+# cloned: 812f3e98ca from a full clone, 812f3e98 from a shallow one, and seven digits when git
+# is asked for the shortest unique prefix. The first seven are matched, so that every form
+# enables the workaround instead of one silently dropping it.
+if(CONFIG_SPIRAM AND candis_idf_version MATCHES "(^|g)812f3e9[0-9a-f]*(-dirty)?$")
     idf_component_get_property(candis_hw_support_lib esp_hw_support COMPONENT_LIB)
     idf_component_get_property(candis_hw_support_dir esp_hw_support COMPONENT_DIR)
     set_property(SOURCE "${candis_hw_support_dir}/port/esp32s31/pmu_sleep.c"
@@ -67,6 +62,19 @@ if(CONFIG_SPIRAM AND candis_idf_version MATCHES "(^|g)812f3e98ca(-dirty)?$")
         "-include" "${CMAKE_CURRENT_LIST_DIR}/psram_sleep_clock.h")
     set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/platform.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
         MICROPIXEL_CANDIS_RETAIN_PSRAM_CLOCK=1)
+endif()
+
+# The pinned 1.6.2 client force-deletes its worker on a timed-out join.
+# Limit the adapter to its client sources; other FreeRTOS and VFS callers keep
+# their normal wait semantics. The board power entry references the adapter.
+if(CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP)
+    list(APPEND micropixel_sources "platform/boards/candis/http3_stop.cpp")
+    idf_component_get_property(http3_lib 78__esp-http3 COMPONENT_LIB)
+    idf_component_get_property(http3_dir 78__esp-http3 COMPONENT_DIR)
+    set(candis_http3_units "${http3_dir}/src/client/http3_async_client.cc"
+                           "${http3_dir}/src/client/http3_async_scheduler.cc")
+    set_property(SOURCE ${candis_http3_units} TARGET_DIRECTORY ${http3_lib} APPEND PROPERTY
+        COMPILE_OPTIONS "-include" "${CMAKE_CURRENT_LIST_DIR}/http3_stop_hooks.h")
 endif()
 
 idf_component_get_property(candis_lvgl_lib lvgl__lvgl COMPONENT_LIB)

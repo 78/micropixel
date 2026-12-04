@@ -255,6 +255,15 @@ void TestWriteBackpressureAndPassThrough() {
     Require(out[0] == 256 && out[43] == 299);
     read = audio.Pull(out, 128U);
     Require(read.frames == 0U && !read.finished);
+    Require(audio.source.output_failed != nullptr);
+    audio.source.output_failed(audio.source.context);
+    Require(service.Write(WriteRequest(stream, 1U, 2U), samples.data(), 2U).error().status ==
+            MICROPIXEL_STATUS_INTERNAL);
+    Require(service.Close(stream).has_value());
+    auto reopened = service.Open(OpenRequest(kMixRate, 1U, 256U, 0U));
+    Require(reopened.has_value());
+    written = service.Write(WriteRequest(reopened->stream_handle, 1U, 2U), samples.data(), 2U);
+    Require(written && written->accepted_frames == 1U);
     service.Shutdown();
     Require(!audio.active);
 }

@@ -649,6 +649,11 @@ class Tg28Esp final {
     [[nodiscard]] esp_err_t RequestPowerOff();
     // Restarts the system through REG10[1].
     [[nodiscard]] esp_err_t RequestRestart();
+    // REG12[3]: whether BATFET stays closed when the PMU is powered off on the battery
+    // alone. With it open the battery is isolated from the system until the power key or
+    // a supply is applied, which is the state to store a device in.
+    [[nodiscard]] esp_err_t ReadBatfetAtPowerOff(bool& enabled) const;
+    [[nodiscard]] esp_err_t SetBatfetAtPowerOff(bool enabled);
 
     // Compares the registers of `domains` with the power-on values of the datasheet.
     // `differences` receives one entry per register that differs and `count` their

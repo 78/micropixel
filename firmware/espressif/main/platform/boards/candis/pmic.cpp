@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/pmic.hpp"
 
 #include <array>
@@ -20,15 +21,7 @@ constexpr uint32_t kChipIdAttempts = 3U;
 // Indexed by Rail, for the logs.
 constexpr std::array kRailNames{"ALDO1 display", "ALDO2 audio", "DC1SW expansion", "BLDO2 motor"};
 
-using drivers::Tg28EspAdcChannel;
-using drivers::Tg28EspBatteryDirection;
-using drivers::Tg28EspCharger;
-using drivers::Tg28EspChargeState;
-using drivers::Tg28EspGaugeConfig;
-using drivers::Tg28EspPowerKeyTiming;
 using drivers::Tg28EspRail;
-using drivers::Tg28EspStatus;
-using drivers::Tg28EspWatchdog;
 
 // Executor-side work for one rail transition. The state rides on the caller's stack; the
 // executor only borrows it for the duration of an operation.
@@ -367,233 +360,6 @@ esp_err_t PowerController::DisableRailLocked(size_t index) {
     return ESP_OK;
 }
 
-namespace {
-
-const char* Describe(Tg28EspBatteryDirection direction) {
-    switch (direction) {
-        case Tg28EspBatteryDirection::kCharging:
-            return "charging";
-        case Tg28EspBatteryDirection::kDischarging:
-            return "discharging";
-        case Tg28EspBatteryDirection::kReserved:
-            return "reserved";
-        case Tg28EspBatteryDirection::kStandby:
-        default:
-            return "standby";
-    }
-}
-
-const char* Describe(Tg28EspChargeState state) {
-    switch (state) {
-        case Tg28EspChargeState::kTrickle:
-            return "trickle";
-        case Tg28EspChargeState::kPrecharge:
-            return "precharge";
-        case Tg28EspChargeState::kConstantCurrent:
-            return "CC";
-        case Tg28EspChargeState::kConstantVoltage:
-            return "CV";
-        case Tg28EspChargeState::kDone:
-            return "done";
-        case Tg28EspChargeState::kNotCharging:
-            return "none";
-        case Tg28EspChargeState::kUnknown:
-        default:
-            return "unknown";
-    }
-}
-
-const char* DescribeRail(Tg28EspRail rail) {
-    switch (rail) {
-        case Tg28EspRail::kDcdc1:
-            return "DCDC1";
-        case Tg28EspRail::kDcdc2:
-            return "DCDC2";
-        case Tg28EspRail::kDcdc3:
-            return "DCDC3";
-        case Tg28EspRail::kDcdc4:
-            return "DCDC4";
-        case Tg28EspRail::kAldo1:
-            return "ALDO1";
-        case Tg28EspRail::kAldo2:
-            return "ALDO2";
-        case Tg28EspRail::kAldo3:
-            return "ALDO3";
-        case Tg28EspRail::kAldo4:
-            return "ALDO4";
-        case Tg28EspRail::kBldo1:
-            return "BLDO1";
-        case Tg28EspRail::kBldo2:
-            return "BLDO2";
-        case Tg28EspRail::kCpusldo:
-            return "CPUSLDO";
-        case Tg28EspRail::kDc1sw:
-            return "DC1SW";
-        case Tg28EspRail::kDc4sw:
-            return "DC4SW";
-        default:
-            return "?";
-    }
-}
-
-// The registers that do not hold the datasheet's power-on values, and whether the
-// one-time configuration or a later change explains each. In its own frame so the
-// list is not held through the rest of the dump. I2C executor only.
-void LogPowerOnDifferences(drivers::Tg28Esp& chip) {
-    // One entry per register of the datasheet's power-on table.
-    std::array<drivers::Tg28EspPowerOnDifference, std::size(drivers::tg28_esp_defaults::kRegisters)> differences{};
-    size_t count = 0U;
-    const esp_err_t status = chip.FindPowerOnDifferences(0xffffffffU, differences, count);
-    if (status != ESP_OK) {
-        ESP_LOGW(kTag, "power-on comparison stopped: %s (%u differences so far)", esp_err_to_name(status),
-                 static_cast<unsigned>(count));
-    }
-    ESP_LOGI(kTag, "registers that differ from the datasheet power-on values: %u", static_cast<unsigned>(count));
-    for (size_t index = 0U; index < count; ++index) {
-        const drivers::Tg28EspPowerOnDifference& difference = differences[index];
-        // "customized": every differing bit is one the one-time configuration programs.
-        // "changed": a bit the datasheet fixes has moved since the PMU powered on.
-        ESP_LOGI(kTag, "  REG%02X: 0x%02X, power-on 0x%02X (%s)", difference.address, difference.actual,
-                 difference.expected, difference.programmed ? "customized chip" : "changed since power-on");
-    }
-}
-
-}  // namespace
-
-esp_err_t PowerController::DiagnosticsEntry(void* context) {
-    static_cast<PowerController*>(context)->LogDiagnosticsOnExecutor();
-    return ESP_OK;
-}
-
-// Every line is one read-only view of the PMU. A line the chip does not answer ends with
-// the bus error instead of a value, so the log never shows a stale or made-up number.
-void PowerController::LogDiagnosticsOnExecutor() {
-    drivers::Tg28Esp& chip = pmic_.chip();
-
-    Tg28EspStatus status{};
-    const esp_err_t status_result = chip.ReadStatus(status);
-    if (status_result == ESP_OK) {
-        ESP_LOGI(kTag, "status: vbus_good=%d battery_present=%d battery_active=%d batfet_open=%d direction=%s",
-                 status.vbus_good ? 1 : 0, status.battery_present ? 1 : 0, status.battery_active ? 1 : 0,
-                 status.batfet_open ? 1 : 0, Describe(status.direction));
-        ESP_LOGI(kTag, "status: charge=%s system_on=%d thermal_regulation=%d input_current_limit=%d vindpm=%d",
-                 Describe(status.charge_state), status.system_on ? 1 : 0, status.thermal_regulation ? 1 : 0,
-                 status.input_current_limit ? 1 : 0, status.input_voltage_limit ? 1 : 0);
-    } else {
-        ESP_LOGE(kTag, "status unreadable: %s", esp_err_to_name(status_result));
-    }
-
-    uint8_t power_on = 0U;
-    uint8_t power_off = 0U;
-    if (chip.ReadPowerSources(power_on, power_off) == ESP_OK) {
-        ESP_LOGI(kTag, "power sources: on=0x%02x off=0x%02x", power_on, power_off);
-    }
-
-    Tg28EspCharger charger{};
-    const esp_err_t charger_result = chip.ReadCharger(charger);
-    if (charger_result == ESP_OK) {
-        ESP_LOGI(kTag,
-                 "charger: enabled=%d current=%u mA precharge=%u mA termination=%u mA(%d) voltage=%u mV "
-                 "input_limit=%u mA/%u mV",
-                 charger.enabled ? 1 : 0, charger.current_ma, charger.precharge_ma, charger.termination_ma,
-                 charger.termination_enabled ? 1 : 0, charger.voltage_mv, charger.input_limit_ma,
-                 charger.input_limit_mv);
-        ESP_LOGI(kTag, "charger: detection=%d ts_protection=%d jeita=%d timers precharge=%d charge=%d",
-                 charger.detection_enabled ? 1 : 0, charger.ts_protection_selected ? 1 : 0,
-                 charger.jeita_enabled ? 1 : 0, charger.precharge_timer_enabled ? 1 : 0,
-                 charger.charge_timer_enabled ? 1 : 0);
-    } else {
-        ESP_LOGE(kTag, "charger settings unreadable: %s", esp_err_to_name(charger_result));
-    }
-
-    Tg28EspGaugeConfig gauge{};
-    if (chip.ReadGaugeConfig(gauge) == ESP_OK) {
-        ESP_LOGI(kTag, "gauge: enabled=%d sram=%d parameter_access=%d", gauge.enabled ? 1 : 0,
-                 gauge.sram_selected ? 1 : 0, gauge.parameter_access_enabled ? 1 : 0);
-    }
-    uint8_t percent = 0U;
-    const esp_err_t gauge_result = chip.ReadStateOfCharge(percent);
-    ESP_LOGI(kTag, "state of charge: %s", gauge_result == ESP_OK ? "read" : esp_err_to_name(gauge_result));
-    if (gauge_result == ESP_OK) {
-        ESP_LOGI(kTag, "state of charge: %u %%", percent);
-    }
-    uint8_t level1 = 0U;
-    uint8_t level2 = 0U;
-    if (chip.ReadStateOfChargeThresholds(level1, level2) == ESP_OK) {
-        ESP_LOGI(kTag, "state of charge warnings: level1=%u %% level2=%u %%", level1, level2);
-    }
-
-    uint8_t adc_enabled = 0U;
-    if (chip.ReadAdcEnabled(adc_enabled) == ESP_OK) {
-        ESP_LOGI(kTag, "adc enabled mask: 0x%02x", adc_enabled);
-    }
-    uint32_t microvolts = 0U;
-    const esp_err_t vbat_result = chip.ReadAdcMicrovolts(Tg28EspAdcChannel::kVbat, microvolts);
-    if (vbat_result == ESP_OK) {
-        ESP_LOGI(kTag, "vbat: %" PRIu32 " uV", microvolts);
-    } else {
-        ESP_LOGW(kTag, "vbat unreadable: %s", esp_err_to_name(vbat_result));
-    }
-    int32_t millicelsius = 0;
-    const esp_err_t die_result = chip.ReadDieTemperature(millicelsius);
-    if (die_result == ESP_OK) {
-        ESP_LOGI(kTag, "die temperature: %" PRId32 " mC (estimate)", millicelsius);
-    }
-
-    uint8_t enables = 0U;
-    if (chip.ReadRegister(0x90U, enables) == ESP_OK) {
-        ESP_LOGI(kTag, "REG90 outputs: 0x%02x", enables);
-    }
-    // Every rail, one line each: the state of a rail this board does not use still
-    // explains a refusal of the expansion switch.
-    const Tg28EspRail kAllRails[]{Tg28EspRail::kDcdc1, Tg28EspRail::kDcdc2, Tg28EspRail::kDcdc3,   Tg28EspRail::kDcdc4,
-                                  Tg28EspRail::kAldo1, Tg28EspRail::kAldo2, Tg28EspRail::kAldo3,   Tg28EspRail::kAldo4,
-                                  Tg28EspRail::kBldo1, Tg28EspRail::kBldo2, Tg28EspRail::kCpusldo, Tg28EspRail::kDc1sw,
-                                  Tg28EspRail::kDc4sw};
-    for (const Tg28EspRail rail : kAllRails) {
-        bool on = false;
-        uint16_t millivolts = 0U;
-        const esp_err_t on_result = chip.ReadRailEnabled(rail, on);
-        const esp_err_t millivolts_result = chip.ReadRailMillivolts(rail, millivolts);
-        if (on_result != ESP_OK || millivolts_result != ESP_OK) {
-            ESP_LOGW(kTag, "%s: unreadable (%s, %s)", DescribeRail(rail), esp_err_to_name(on_result),
-                     esp_err_to_name(millivolts_result));
-            continue;
-        }
-        ESP_LOGI(kTag, "%s: %s, setpoint %u mV", DescribeRail(rail), on ? "on" : "off", millivolts);
-    }
-
-    uint32_t interrupts = 0U;
-    uint32_t interrupt_enables = 0U;
-    if (chip.ReadInterrupts(interrupts) == ESP_OK && chip.ReadInterruptEnables(interrupt_enables) == ESP_OK) {
-        ESP_LOGI(kTag, "interrupts: pending=0x%06" PRIx32 " enabled=0x%06" PRIx32, interrupts, interrupt_enables);
-    }
-
-    Tg28EspPowerKeyTiming key{};
-    if (chip.ReadPowerKeyTiming(key) == ESP_OK) {
-        ESP_LOGI(kTag, "power key: on=%u ms irq=%u ms off=%u ms", key.on_ms, key.irq_ms, key.off_ms);
-    }
-    bool sleep = false;
-    bool wake = false;
-    if (chip.ReadSleepControls(sleep, wake) == ESP_OK) {
-        ESP_LOGI(kTag, "sleep control: sleep=%d wake=%d", sleep ? 1 : 0, wake ? 1 : 0);
-    }
-    Tg28EspWatchdog watchdog{};
-    if (chip.ReadWatchdog(watchdog) == ESP_OK) {
-        ESP_LOGI(kTag, "watchdog: enabled=%d %u s action=%u", watchdog.enabled ? 1 : 0, watchdog.seconds,
-                 static_cast<unsigned>(watchdog.action));
-    }
-    LogPowerOnDifferences(chip);
-}
-
-void PowerController::LogDiagnostics() {
-    if (!pmic_.attached()) {
-        ESP_LOGW(kTag, "diagnostics skipped: the PMU is not attached");
-        return;
-    }
-    (void)Run(buses::I2cExecutor::Priority::kNormal, DiagnosticsEntry, this);
-}
-
 esp_err_t PowerController::RestoreOutputsEntry(void* context) {
     return static_cast<PowerController*>(context)->RestoreOutputsOnExecutor();
 }
@@ -616,10 +382,13 @@ esp_err_t PowerController::RestoreOutputsOnExecutor() {
     // switch DC1SW off while ALDO3 is on.
     constexpr Tg28EspRail kCameraSupplies[]{Tg28EspRail::kAldo4, Tg28EspRail::kAldo3, Tg28EspRail::kBldo1};
     for (const Tg28EspRail rail : kCameraSupplies) {
-        ESP_RETURN_ON_ERROR(chip.SetRailEnabled(rail, false), kTag, "disable %s", DescribeRail(rail));
+        ESP_RETURN_ON_ERROR(chip.SetRailEnabled(rail, false), kTag, "disable camera rail %u",
+                            static_cast<unsigned>(rail));
         bool enabled = true;
-        ESP_RETURN_ON_ERROR(chip.ReadRailEnabled(rail, enabled), kTag, "read %s", DescribeRail(rail));
-        ESP_RETURN_ON_FALSE(!enabled, ESP_ERR_INVALID_RESPONSE, kTag, "%s is still on", DescribeRail(rail));
+        ESP_RETURN_ON_ERROR(chip.ReadRailEnabled(rail, enabled), kTag, "read camera rail %u",
+                            static_cast<unsigned>(rail));
+        ESP_RETURN_ON_FALSE(!enabled, ESP_ERR_INVALID_RESPONSE, kTag, "camera rail %u is still on",
+                            static_cast<unsigned>(rail));
     }
     ESP_RETURN_ON_ERROR(chip.RestorePowerOn(drivers::kOutputsDomain), kTag, "disable remaining outputs");
     ESP_RETURN_ON_ERROR(chip.ReadOutputEnables(outputs), kTag, "verify output enables");

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <array>
@@ -72,7 +73,17 @@ class Dock final {
     // Raises the expansion switch and leaves it on, opens the expansion bus and answers
     // once synchronously, so that a Dock attached at boot is reported before this
     // returns. Without one the switch and the bus stay up for a Dock attached later.
-    [[nodiscard]] esp_err_t Start(Callbacks callbacks);
+    //
+    // With `probe_first` false the monitor's first round gives that answer on its own
+    // task instead, and Start() returns as soon as the monitor exists: a wake lets the
+    // Dock's devices come up while the panel does. WaitForFirstRound() then stands in for
+    // the answer Start() would have given, once the board is ready for it.
+    [[nodiscard]] esp_err_t Start(Callbacks callbacks, bool probe_first = true);
+    // Returns once the monitor has finished its first round after a Start() that did not
+    // probe, so that a Dock on the connector has been reported and its devices brought up,
+    // or the connector has been found empty. True at once when there was nothing to wait
+    // for. Runs on the board's task.
+    [[nodiscard]] bool WaitForFirstRound(TickType_t timeout);
     // Stops the monitor task and leaves the bus and the expansion switch up. Callers that
     // must drain in-flight card traffic before the rail goes away (a sleep cycle) use
     // this first, take the devices down, then call Stop().
@@ -82,6 +93,12 @@ class Dock final {
     void Stop();
 
     [[nodiscard]] DockPresence presence() const { return presence_.load(std::memory_order_acquire); }
+    // Whether the connector is known to be empty, as opposed to not identified yet: a
+    // caller that waits for a Dock stops at this, and keeps waiting through a round whose
+    // probe did not finish or whose descriptor did not read.
+    [[nodiscard]] bool ConnectorConfirmedEmpty() const {
+        return empty_rounds_.load(std::memory_order_acquire) >= kEmptyAnswers;
+    }
     // A copy of the last descriptor read, filled in only while a Dock is identified.
     [[nodiscard]] DockIdentity identity() const;
     // Why the last descriptor read did not identify a Dock; kIdentified once one did.
@@ -134,7 +151,16 @@ class Dock final {
     TaskHandle_t monitor_{};
     StaticSemaphore_t stopped_storage_{};
     SemaphoreHandle_t stopped_{};
+    // Given by the monitor after the round that stands in for Start()'s own probe.
+    StaticSemaphore_t first_round_storage_{};
+    SemaphoreHandle_t first_round_{};
+    std::atomic<bool> first_round_pending_{false};
     std::atomic<DockPresence> presence_{DockPresence::kAbsent};
+    // Monitor task: completed rounds in a row in which nobody answered at the descriptor
+    // address. A round that did not finish, or that was answered, resets the count: a bus
+    // that fails says nothing about what is on the connector.
+    std::atomic<uint8_t> empty_rounds_{0U};
+    static constexpr uint8_t kEmptyAnswers = 2U;
     // Guarded by state_lock_: written by the monitor, copied for the accessors.
     mutable portMUX_TYPE state_lock_ = portMUX_INITIALIZER_UNLOCKED;
     DockIdentity identity_{};
