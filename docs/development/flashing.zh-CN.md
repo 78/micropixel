@@ -162,24 +162,38 @@ Candis 与 ESP-Mosaico 同为 ESP32-S31 target，使用独立的 `candis` profil
 bash tools/s31.sh build-host candis
 bash tools/s31.sh flash-host candis /dev/cu.usbmodemXXXX
 bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX
-bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX --reset  # 从应用启动开始抓日志
+bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX --reset  # 请求复位后监听应用 CDC
 python3 tools/micropixel --transport usb --port /dev/cu.usbmodemXXXX screenshot --output screenshot.jpg
 bash tools/s31.sh fullclean-host candis  # 仅在需要清除 Candis 构建缓存时使用
 ```
 
 `build-host`、`flash-host`、`monitor` 和 `fullclean-host` 的第一个参数是板名，省略时为 ESP-Mosaico。
 默认构建目录为 `build/host-esp32s31-candis`，可用 `CANDIS_HOST_BUILD_DIR` 指定。
-只有一台匹配的 Candis 时可以省略端口，也可用 `CANDIS_PORT` 指定。默认 `CANDIS_BAUD=460800`。
+端口上运行的是 Candis 固件（USB 产品名 `MicroPixel Candis`）且只有这一台设备时可以省略端口；
+ROM 下载口的产品名 `ESP32-S31` 与 ESP-Mosaico 相同，单凭它分不出是哪块板，所以处于下载模式的板子
+必须用位置参数或 `CANDIS_PORT` 指明端口。烧录前工具还会核对构建目录里的板型：`flash-host candis`
+拒绝写入为 ESP-Mosaico 构建的镜像，反之亦然。默认 `CANDIS_BAUD=460800`。
 
 板载 USB-C 连接的是 USB OTG，没有 UART0 下载。Host 固件启动后置 USB CDC 控制台，
 应用态的 USB 产品名是 `MicroPixel Candis`。`flash-host candis` 据此识别应用口，用与 ESP-Mosaico
 相同的 DTR/RTS 握手请求芯片进入 ROM 下载，再等待 ROM 产品名 `ESP32-S31` 出现在同一 USB
 物理位置后写入。首次烧录，或应用固件无法启动时，按住 BOOT 再给 PWRON 上电进入 ROM 下载。
 如果应用串口断开后一直没有枚举 ROM 串口，重新插拔板载 USB-C 后再识别端口。
-固件只把 esptool 的 DTR/RTS 握手当作下载请求，普通终端的打开与关闭不会让板子复位。
+默认监视命令直接监听 CDC；需要主动复位时使用 `--reset`。应用 CDC 重新枚举前的输出可能缺失。
 
 UART0 焊盘在启动后用作 Dock 的 I²C 总线，不能同时接串口。`monitor`、`esptool` 和
 `micropixel` 本地控制共用同一个 CDC 端口，同一时刻只能有一个程序打开它。
+
+### 首版的行为边界
+
+- **TF 卡**：卡槽在每次 Dock 接入时读一次，App Store 的存储集只在开机时发布一次。开机时 Dock 已接好、
+  卡已插好，这张卡才会成为 App Store 的存储。开机时卡槽为空，之后在 Dock 保持连接的情况下插卡不会
+  重新识别；重新接上 Dock 或重启才可以。开机后才接入的 Dock 上的卡可以挂载，但不会成为 App Store 的
+  存储，日志为 `card ready, but the App Store keeps the storage set published at boot`。
+- **运输模式**：长按 PWRON 1.5 秒弹出电源菜单，选择运输模式后固件先清 TG28-ESP 的 `BATFET_pwroff_en`
+  （REG12 bit 3）再软关机，电池与系统断开（厂商数据约 40 µA）。清这一位失败时固件照常关机，但电池仍然
+  接入，关机电流是普通关机的值。日志用 `battery isolated for storage` 和
+  `transport mode ends as an ordinary power-off; the battery stays connected` 区分两种结果。
 
 ## ESP32-P4 / 酷世DIY ESP32-P4C5 4.3 寸
 

@@ -156,6 +156,7 @@
     "rom_usb_products": [
       "ESP32-S31"
     ],
+    "board_config": "CONFIG_MICROPIXEL_BOARD_CANDIS",
     "preview": true,
     "flash": true,
     "monitor": true
@@ -186,6 +187,7 @@
     "rom_usb_products": [
       "ESP32-S31"
     ],
+    "board_config": "CONFIG_MICROPIXEL_BOARD_ESP_MOSAICO",
     "preview": true,
     "flash": true,
     "monitor": true

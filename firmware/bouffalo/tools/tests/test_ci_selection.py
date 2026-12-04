@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]/'tools/ci'))
-from plan_pr_builds import MATRIX, select
+from plan_pr_builds import HOSTS, select
 
 
 class PrBuildSelection(unittest.TestCase):
@@ -19,7 +19,8 @@ class PrBuildSelection(unittest.TestCase):
         self.assertEqual([entry['profile'] for entry in selected], ['esp-mosaico'])
 
     def test_shared_firmware_and_abi_still_select_all_esp_boards(self):
+        # HOSTS, not MATRIX: the PR matrix also carries the unreleased boards.
         for path in ('firmware/espressif/main/runtime/abi/core.cpp',
                      'guest/abi/micropixel_abi.h', 'tools/ci/plan_pr_builds.py'):
             with self.subTest(path=path):
-                self.assertEqual(select([path]), MATRIX)
+                self.assertEqual(select([path]), HOSTS)

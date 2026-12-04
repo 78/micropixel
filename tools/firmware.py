@@ -159,6 +159,9 @@ class Profile:
     flash_before: str
     application_usb_products: tuple[str, ...]
     rom_usb_products: tuple[str, ...]
+    # The Kconfig symbol that must be set in the build directory for an image to be this
+    # board's. Two boards on one chip take each other's image without complaint.
+    board_config: str | None = None
 
 
 @dataclass(frozen=True)
@@ -307,6 +310,12 @@ def load_profiles(
             raise FirmwareToolError(
                 f"profile '{name}' needs rom_usb_products for USB auto-download"
             )
+        board_config = raw.get("board_config")
+        if board_config is not None and (
+            not isinstance(board_config, str)
+            or not re.fullmatch(r"CONFIG_MICROPIXEL_BOARD_[A-Z0-9_]+", board_config)
+        ):
+            raise FirmwareToolError(f"profile '{name}' has an invalid board_config")
         profiles[name] = Profile(
             name=name,
             description=description,
@@ -324,6 +333,7 @@ def load_profiles(
             flash_before=flash_before,
             application_usb_products=tuple(products_raw),
             rom_usb_products=tuple(rom_products_raw),
+            board_config=board_config,
         )
     return profiles
 
@@ -683,6 +693,41 @@ def _is_rom_port(profile: Profile, port: str) -> bool:
     return _port_has_product(port, profile.rom_usb_products)
 
 
+def _claims(products: Sequence[str], folded_product: str) -> bool:
+    return any(product.casefold() == folded_product for product in products)
+
+
+def _check_port_identity(profile: Profile, port: str, product: str) -> None:
+    """Reject an ambiguous automatic selection for board-checked profiles."""
+    if not profile.board_config or not product:
+        return
+    folded = product.casefold()
+    others = [other for name, other in load_profiles().items() if name != profile.name]
+    if not _claims(profile.application_usb_products, folded):
+        running = [
+            other.name
+            for other in others
+            if _claims(other.application_usb_products, folded)
+        ]
+        if running:
+            raise FirmwareToolError(
+                f"{port} runs the {', '.join(running)} firmware, not the {profile.name} one; "
+                "pass --port only if that is the board you mean"
+            )
+    if _claims(profile.rom_usb_products, folded):
+        sharing = [
+            other.name
+            for other in others
+            if other.flash and _claims(other.rom_usb_products, folded)
+        ]
+        if sharing:
+            names = ", ".join(sorted([profile.name, *sharing]))
+            raise FirmwareToolError(
+                f"{port} is a {product} download port, which the {names} boards present "
+                "alike; pass --port once the board at it is known"
+            )
+
+
 def _validate_requested_port(port: str) -> None:
     if os.name == "nt" and re.fullmatch(r"COM\d+", port, re.IGNORECASE):
         return
@@ -764,6 +809,8 @@ def resolve_port(
         )
     candidate = candidates[0]
     info = _serial_port_info(candidate)
+    if info is not None and isinstance(info.product, str):
+        _check_port_identity(profile, candidate, info.product)
     if _is_application_port(profile, candidate) or _is_rom_port(
         profile, candidate
     ):
@@ -944,6 +991,38 @@ def _load_flash_manifest(profile: Profile) -> tuple[list[str], list[tuple[str, s
     return write_args, list(flash_files.items()), after, use_stub
 
 
+def built_board_symbol(build_dir: Path) -> str | None:
+    """The board the build directory was last built for, from its generated config."""
+    header = build_dir / "config" / "sdkconfig.h"
+    try:
+        text = header.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(
+        r"^#define (CONFIG_MICROPIXEL_BOARD_[A-Z0-9_]+) 1$", text, re.MULTILINE
+    )
+    return match.group(1) if match else None
+
+
+def ensure_built_board(profile: Profile) -> None:
+    """The image in the build directory is the profile's board, before a port is opened."""
+    if profile.board_config is None:
+        return
+    built = built_board_symbol(profile.build_dir)
+    if built is None:
+        raise FirmwareToolError(
+            f"cannot tell which board the build in {profile.build_dir} is for "
+            f"({profile.build_dir / 'config' / 'sdkconfig.h'} has no board); "
+            f"build {profile.name} first"
+        )
+    if built != profile.board_config:
+        raise FirmwareToolError(
+            f"the build in {profile.build_dir} is for {built.removeprefix('CONFIG_MICROPIXEL_BOARD_').lower()}, "
+            f"not for the {profile.name} profile; an image of another board on the same chip "
+            "would be flashed without a complaint"
+        )
+
+
 def _flashed_reference(path: str) -> str:
     return str(Path(path).with_name(f"{Path(path).stem}_flashed.bin"))
 
@@ -974,7 +1053,7 @@ def run_esptool_flash(profile: Profile, port: str, baud: int) -> None:
     full_flash = os.environ.get("IDF_FLASH_FULL") == "1"
     if not full_flash:
         references = [_flashed_reference(path) for _, path in flash_files]
-        if any((profile.build_dir / path).is_file() for path in references):
+        if use_stub and any((profile.build_dir / path).is_file() for path in references):
             command.append("--diff-with")
             command.extend(
                 path if (profile.build_dir / path).is_file() else "skip"
@@ -1095,6 +1174,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise FirmwareToolError(
                     f"Host ELF missing: {profile.build_dir / 'micropixel.elf'}; build the profile first"
                 )
+            ensure_built_board(profile)
             port = resolve_flash_port(profile, args.port)
             baud = resolve_baud(profile, args.baud)
             run_esptool_flash(profile, port, baud)
