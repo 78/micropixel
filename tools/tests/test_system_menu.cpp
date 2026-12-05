@@ -137,8 +137,17 @@ void CheckPowerMenu(lv_display_t* display, ActionSheetPresenter& presenter, cons
                     const std::vector<uint32_t>& pixels) {
     PowerMenuUi menu;
     auto* layer = lv_display_get_layer_top(display);
-    menu.ShowLocked(presenter, page, layer, Action, nullptr);
-    lv_refr_now(display);
+    const unsigned initial = actions;
+    menu.SetFramePresenter(
+        [](void*, lv_display_t* d) {
+            lv_obj_send_event(Button(Find(lv_display_get_layer_top(d), "Restart")), LV_EVENT_SHORT_CLICKED, nullptr);
+            return false;
+        },
+        nullptr);
+    Check(!menu.ShowLocked(presenter, page, layer, Action, nullptr), "failed presentation cancels the power menu");
+    Check(actions == initial && !menu.Shown(), "unpresented restart is ignored and the sheet is removed");
+    menu.SetFramePresenter(nullptr, nullptr);
+    Check(menu.ShowLocked(presenter, page, layer, Action, nullptr), "power menu frame presented");
     for (const char* name : {"Power off", "Restart", "Transport mode"}) {
         auto* label = Find(layer, name);
         Check(label && Button(label) && lv_obj_is_visible(label), "power action has a visible label and hit target");

@@ -272,9 +272,14 @@ std::expected<void, host_ui::SystemUiError> SquareSystemUiState::ShowPowerMenu(h
     }
     power_menu_borrowed_pointer_ = root == nullptr;
     SetHostPointerEnabledLocked(false);
-    power_menu_ui.ShowLocked(action_sheets, profile.system_page, lv_display_get_layer_top(display), action_sink,
-                             action_context);
-    lv_refr_now(display);
+    if (!power_menu_ui.ShowLocked(action_sheets, profile.system_page, lv_display_get_layer_top(display), action_sink,
+                                  action_context)) {
+        SetHostPointerEnabledLocked(!power_menu_borrowed_pointer_);
+        power_menu_borrowed_pointer_ = false;
+        platform::lvgl::RequestDisplayRefresh(display);
+        esp_lv_adapter_unlock();
+        return std::unexpected(host_ui::SystemUiError::kRenderFailed);
+    }
     SetHostPointerEnabledLocked(true);
     esp_lv_adapter_unlock();
     if (power_menu_borrowed_pointer_) {

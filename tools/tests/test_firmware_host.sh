@@ -348,10 +348,12 @@ for audio_case in rail persistent start stop suspend unavailable pcm flaky; do
     "$test_output_dir/audio_output_recovery_test" "$audio_case"
 done
 
-build_and_run system_shell \
-    -pthread \
-    "$workspace_root/tools/tests/test_system_shell.cpp" \
+system_shell_sources=(
+    "$workspace_root/tools/tests/test_system_shell.cpp"
     "$workspace_root/firmware/espressif/main/host/ui/system_shell.cpp"
+)
+build_and_run system_shell -pthread "${system_shell_sources[@]}"
+build_and_run system_shell_power_menu -pthread -DCONFIG_MICROPIXEL_POWER_KEY_MENU=1 "${system_shell_sources[@]}"
 
 build_and_run system_locale \
     "$workspace_root/tools/tests/test_system_locale.cpp" \

@@ -21,9 +21,13 @@ class PowerMenuUi final {
     PowerMenuUi(const PowerMenuUi&) = delete;
     PowerMenuUi& operator=(const PowerMenuUi&) = delete;
 
-    // Both under the LVGL lock.
-    void ShowLocked(ActionSheetPresenter& presenter, const SystemPageLayout& layout, lv_obj_t* layer,
-                    host_ui::SystemUiActionSink action_sink, void* action_context);
+    using FramePresenter = bool (*)(void* context, lv_display_t* display);
+    void SetFramePresenter(FramePresenter presenter, void* context) {
+        present_frame_ = presenter;
+        present_context_ = context;
+    }
+    [[nodiscard]] bool ShowLocked(ActionSheetPresenter& presenter, const SystemPageLayout& layout, lv_obj_t* layer,
+                                  host_ui::SystemUiActionSink action_sink, void* action_context);
     void DismissLocked();
     [[nodiscard]] bool Shown() const { return overlay_ != nullptr; }
     [[nodiscard]] void* ActionContext() const { return action_context_; }
@@ -35,6 +39,8 @@ class PowerMenuUi final {
     static void DeletedEvent(lv_event_t* event);
     void Answer(host_ui::SystemUiActionType type, uint32_t value = 0U);
 
+    FramePresenter present_frame_{};
+    void* present_context_{};
     lv_obj_t* overlay_{};
     host_ui::SystemUiActionSink action_sink_{};
     void* action_context_{};

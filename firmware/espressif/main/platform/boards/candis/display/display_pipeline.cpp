@@ -133,8 +133,7 @@ lvgl::DirectScanoutProfile CandisDisplayPipeline::DirectScanout() const {
 }
 
 esp_err_t CandisDisplayPipeline::Suspend() {
-    WaitForUiSubmission();
-    return transport_.SetSleeping(true);
+    return WaitForUiSubmission(portMAX_DELAY) ? transport_.SetSleeping(true) : ESP_ERR_TIMEOUT;
 }
 
 esp_err_t CandisDisplayPipeline::Resume() { return transport_.SetSleeping(false); }
@@ -220,11 +219,45 @@ void CandisDisplayPipeline::UiSubmitLoop() {
     }
 }
 
-void CandisDisplayPipeline::WaitForUiSubmission() {
-    if (ui_submit_idle_ != nullptr) {
-        (void)xSemaphoreTake(ui_submit_idle_, portMAX_DELAY);
-        (void)xSemaphoreGive(ui_submit_idle_);
+bool CandisDisplayPipeline::WaitForUiSubmission(TickType_t timeout) {
+    if (ui_submit_idle_ == nullptr) {
+        return true;
     }
+    if (xSemaphoreTake(ui_submit_idle_, timeout) != pdTRUE) {
+        return false;
+    }
+    (void)xSemaphoreGive(ui_submit_idle_);
+    return true;
+}
+
+bool CandisDisplayPipeline::PresentMenuFrameLocked() {
+    if (esp_lv_adapter_get_dummy_draw_enabled(display_)) {
+        return false;
+    }
+    // The Guest may have used direct scanout. Redraw the entire scene before accepting input.
+    ui_redraw_pending_ = false;
+    last_area_flushed_ = false;
+    lv_obj_invalidate(lv_display_get_screen_active(display_));
+    lv_refr_now(display_);
+    if (!last_area_flushed_ || frame_stage_failed_) {
+        return false;
+    }
+    if (ui_submit_task_ == nullptr) {
+        return !damage_pending_ && transport_.WaitUntilIdle() == ESP_OK;
+    }
+    // The scanout task transmits independently of LVGL and releases the semaphore
+    // after the final LCD transfer. A busy previous frame may have deferred this one.
+    constexpr TickType_t timeout = pdMS_TO_TICKS(250);
+    if (!WaitForUiSubmission(timeout)) {
+        return false;
+    }
+    if (damage_pending_ || ui_retry_full_.load()) {
+        TrySubmitUiDamage();
+        if (damage_pending_ || !WaitForUiSubmission(timeout)) {
+            return false;
+        }
+    }
+    return !ui_retry_full_.load();
 }
 
 void CandisDisplayPipeline::RetryUiSubmission(lv_timer_t* timer) {
@@ -520,6 +553,7 @@ void CandisDisplayPipeline::Flush(lv_display_t* display, const lv_area_t* area, 
     esp_err_t status = active != nullptr && rows_ready ? pipeline->StageArea(*area, pixels, active->header.stride)
                                                        : ESP_ERR_INVALID_STATE;
     pipeline->frame_stage_failed_ |= status != ESP_OK;
+    pipeline->last_area_flushed_ = lv_display_flush_is_last(display);
     if (status == ESP_OK) {
         if (async) {
             std::fill(pipeline->ui_stale_rows_.begin() + area->y1, pipeline->ui_stale_rows_.begin() + area->y2 + 1,

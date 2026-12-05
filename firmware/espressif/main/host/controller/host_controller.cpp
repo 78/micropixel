@@ -3185,8 +3185,7 @@ class ActiveHost final {
             const TickType_t timeout = DeadlineWaitTimeout(
                 status_model_.performance_overlay_enabled ? next_performance_sample_us : next_hall_status_sample_us);
             const auto pending_action = shell_.PollAction(RemoteAwareTimeout(timeout, &command_pump));
-            // A long press unwinds like a click; the power menu waits at the top of Run().
-            if (shell_.PowerTransitionRequested() || shell_.PowerLongPressPending()) {
+            if (shell_.PowerTransitionRequested()) {
                 return true;
             }
             if (ProcessRemoteCommands()) {
@@ -3512,7 +3511,7 @@ class ActiveHost final {
         shell_.WatchGuestActions();
 
         for (;;) {
-            if (shell_.PowerTransitionRequested() || shell_.PowerLongPressPending()) {
+            if (shell_.PowerTransitionRequested()) {
                 return;
             }
             auto completion_result = app_controller_.PollCompletion(pdMS_TO_TICKS(20));
@@ -3580,7 +3579,7 @@ class ActiveHost final {
             }
 
             const auto action = shell_.PollAction(0U);
-            if (shell_.PowerTransitionRequested() || shell_.PowerLongPressPending()) {
+            if (shell_.PowerTransitionRequested()) {
                 return;
             }
             if (!action.has_value()) {
@@ -4018,6 +4017,7 @@ HostController::HostController(device::DeviceServices& devices, runtime::AppStor
             return controller->shell_.NotifyPowerOffRequested(timestamp_us);
         },
         this);
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
     power_.SetPowerLongPressSink(
         [](void* context, uint64_t timestamp_us) {
             auto* controller = static_cast<HostController*>(context);
@@ -4028,6 +4028,7 @@ HostController::HostController(device::DeviceServices& devices, runtime::AppStor
             return controller->shell_.NotifyPowerLongPress(timestamp_us);
         },
         this);
+#endif
 }
 
 HostController::~HostController() {
@@ -4038,7 +4039,9 @@ HostController::~HostController() {
     network_.SetStateChangeSink(nullptr, nullptr);
     power_.SetPowerButtonSink(nullptr, nullptr);
     power_.SetPowerOffButtonSink(nullptr, nullptr);
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
     power_.SetPowerLongPressSink(nullptr, nullptr);
+#endif
 }
 
 void HostController::Run() {

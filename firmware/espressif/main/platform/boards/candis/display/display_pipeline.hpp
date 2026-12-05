@@ -65,6 +65,7 @@ class CandisDisplayPipeline final : public lvgl::DisplayPipeline {
     [[nodiscard]] esp_lcd_panel_io_handle_t panel_io() const { return transport_.io(); }
     // Called once under the LVGL lock, before the worker starts.
     [[nodiscard]] esp_err_t ShowStartupFrameLocked();
+    [[nodiscard]] bool PresentMenuFrameLocked();
     // Start asynchronous submission after the initial frame is on the panel.
     [[nodiscard]] esp_err_t StartUiSubmissionLocked();
 
@@ -101,7 +102,7 @@ class CandisDisplayPipeline final : public lvgl::DisplayPipeline {
     [[nodiscard]] esp_err_t SubmitUiWindow(const UiWindow& window, WindowSource source = WindowSource::kUiShadow);
     void TrySubmitUiDamage();
     void UiSubmitLoop();
-    void WaitForUiSubmission();
+    [[nodiscard]] bool WaitForUiSubmission(TickType_t timeout);
     void StopUiSubmission();
     void ReleaseCompactionStage();
 
@@ -130,6 +131,7 @@ class CandisDisplayPipeline final : public lvgl::DisplayPipeline {
     bool ui_submit_stopping_{};
     bool ui_redraw_pending_{};
     bool frame_stage_failed_{};
+    bool last_area_flushed_{};
     esp_err_t startup_flush_error_{ESP_OK};
     bool shadow_ready_{};
     bool damage_pending_{};

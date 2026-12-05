@@ -26,11 +26,9 @@ constexpr std::array<Choice, 3U> kChoices{{
 
 }  // namespace
 
-void PowerMenuUi::ShowLocked(ActionSheetPresenter& presenter, const SystemPageLayout& layout, lv_obj_t* layer,
+bool PowerMenuUi::ShowLocked(ActionSheetPresenter& presenter, const SystemPageLayout& layout, lv_obj_t* layer,
                              host_ui::SystemUiActionSink action_sink, void* action_context) {
     DismissLocked();
-    action_sink_ = action_sink;
-    action_context_ = action_context;
     lv_obj_t* sheet = system_detail_internal::CreateActionSheet(presenter, nullptr, nullptr, layout, layer, CancelEvent,
                                                                 this, theme::kStrongBorder, &overlay_, false);
     lv_obj_add_event_cb(overlay_, DeletedEvent, LV_EVENT_DELETE, this);
@@ -42,6 +40,16 @@ void PowerMenuUi::ShowLocked(ActionSheetPresenter& presenter, const SystemPageLa
     lv_obj_move_foreground(overlay_);
     lv_obj_update_layout(overlay_);
     (void)lv_obj_invalidate(overlay_);
+    lv_display_t* display = lv_obj_get_display(layer);
+    if (present_frame_ == nullptr) {
+        lv_refr_now(display);
+    } else if (!present_frame_(present_context_, display)) {
+        DismissLocked();
+        return false;
+    }
+    action_sink_ = action_sink;
+    action_context_ = action_context;
+    return true;
 }
 
 void PowerMenuUi::DismissLocked() {

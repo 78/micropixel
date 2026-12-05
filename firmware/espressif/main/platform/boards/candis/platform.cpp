@@ -276,6 +276,13 @@ class CandisBoard final : public Board, public device::Power {
           presentation_(display_pipeline_, state_.guest_graphics),
           system_ui_(state_.ui, presentation_) {
         state_.guest_graphics.SetPresentationHooks(state_.ui.GuestFrameHooks());
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+        state_.ui.power_menu_ui.SetFramePresenter(
+            [](void* context, lv_display_t*) {
+                return static_cast<candis::CandisDisplayPipeline*>(context)->PresentMenuFrameLocked();
+            },
+            &display_pipeline_);
+#endif
     }
 
     [[nodiscard]] esp_err_t Initialize(BoardContext& context) override;
