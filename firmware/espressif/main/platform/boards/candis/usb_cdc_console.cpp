@@ -114,7 +114,8 @@ void OnUsbLineCodingChanged(int interface_number, cdcacm_event_t* event) {
 
 esp_err_t InitializeUsbIdentity() {
     uint8_t base_mac[6] = {};
-    const esp_err_t error = esp_efuse_mac_get_default(base_mac);
+    // This descriptor uses MAC-48 even on chips with an IEEE 802.15.4 EUI-64.
+    const esp_err_t error = esp_read_mac(base_mac, ESP_MAC_EFUSE_FACTORY);
     if (error != ESP_OK) {
         return error;
     }

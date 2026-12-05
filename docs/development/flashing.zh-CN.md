@@ -169,15 +169,15 @@ bash tools/s31.sh fullclean-host candis  # 仅在需要清除 Candis 构建缓�
 
 `build-host`、`flash-host`、`monitor` 和 `fullclean-host` 的第一个参数是板名，省略时为 ESP-Mosaico。
 默认构建目录为 `build/host-esp32s31-candis`，可用 `CANDIS_HOST_BUILD_DIR` 指定。
-端口上运行的是 Candis 固件（USB 产品名 `MicroPixel Candis`）且只有这一台设备时可以省略端口；
-ROM 下载口的产品名 `ESP32-S31` 与 ESP-Mosaico 相同，单凭它分不出是哪块板，所以处于下载模式的板子
-必须用位置参数或 `CANDIS_PORT` 指明端口。烧录前工具还会核对构建目录里的板型：`flash-host candis`
-拒绝写入为 ESP-Mosaico 构建的镜像，反之亦然。默认 `CANDIS_BAUD=460800`。
+只有一台设备且应用 USB 产品名为 `MicroPixel Candis` 时，可以省略端口。Candis 与 ESP-Mosaico
+共用 ROM 产品名 `ESP32-S31`。处于下载模式或使用通用 USB 串口时，用位置参数或 `CANDIS_PORT`
+指明已确认的设备。工具在打开端口前核对应用 BIN 的板型、镜像完整性及配套 ELF 的 SHA-256。
+旧版镜像通过其固件目标名和 USB 产品名识别板型。默认 `CANDIS_BAUD=460800`。
+Candis 应用的 USB 串号取自六字节出厂 MAC。从旧固件升级后，按串号保存的端口路径可能变化，可在原 USB 物理位置重新选择端口。
 
-板载 USB-C 连接的是 USB OTG，没有 UART0 下载。Host 固件启动后置 USB CDC 控制台，
-应用态的 USB 产品名是 `MicroPixel Candis`。`flash-host candis` 据此识别应用口，用与 ESP-Mosaico
-相同的 DTR/RTS 握手请求芯片进入 ROM 下载，再等待 ROM 产品名 `ESP32-S31` 出现在同一 USB
-物理位置后写入。首次烧录，或应用固件无法启动时，按住 BOOT 再给 PWRON 上电进入 ROM 下载。
+板载 USB-C 连接的是 USB OTG，没有 UART0 下载。应用模式下，`flash-host candis` 通过 DTR/RTS
+握手请求切换到 ROM 下载，并跟随同一 USB 物理位置。系统未提供位置时，工具等待应用口消失，
+在枚举窗口内只接受唯一新增的 ROM 口。首次烧录或应用固件无法启动时，按住 BOOT 再给 PWRON 上电进入 ROM 下载。
 如果应用串口断开后一直没有枚举 ROM 串口，重新插拔板载 USB-C 后再识别端口。
 默认监视命令直接监听 CDC；需要主动复位时使用 `--reset`。应用 CDC 重新枚举前的输出可能缺失。
 

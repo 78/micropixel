@@ -7,6 +7,7 @@ import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
 import glob
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -114,8 +115,9 @@ def shared_idf_lock(
     action: str,
     *,
     lock_path: Path = SHARED_IDF_LOCK_PATH,
+    label: str = "Shared ESP-IDF",
 ) -> Iterator[None]:
-    """Serialize ESP-IDF actions that mutate the shared managed_components tree."""
+    """Serialize access to the managed components or to one build directory."""
 
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path.touch(exist_ok=True)
@@ -124,14 +126,14 @@ def shared_idf_lock(
     with lock_path.open("r+b", buffering=0) as lock_file:
         if not _acquire_lock(lock_file, blocking=False):
             holder = _lock_holder(lock_file) or "another firmware command"
-            print(f"==> Waiting for shared ESP-IDF lock ({holder})", flush=True)
+            print(f"==> Waiting for {label} lock ({holder})", flush=True)
             _acquire_lock(lock_file, blocking=True)
 
         _write_lock_record(
             lock_file, f"pid={os.getpid()} profile={profile.name} action={action}"
         )
         print(
-            f"==> Shared ESP-IDF lock acquired: {profile.name} {action}",
+            f"==> {label} lock acquired: {profile.name} {action}",
             flush=True,
         )
         try:
@@ -360,24 +362,7 @@ def with_overrides(profile: Profile, args: argparse.Namespace) -> Profile:
             raise FirmwareToolError("--sdkconfig-defaults cannot be empty")
     else:
         defaults = profile.sdkconfig_defaults
-    return Profile(
-        name=profile.name,
-        description=profile.description,
-        target=profile.target,
-        build_dir=build_dir,
-        sdkconfig=sdkconfig,
-        sdkconfig_defaults=defaults,
-        preview=profile.preview,
-        flash=profile.flash,
-        monitor=profile.monitor,
-        chip_markers=profile.chip_markers,
-        port_env=profile.port_env,
-        baud_env=profile.baud_env,
-        default_baud=profile.default_baud,
-        flash_before=profile.flash_before,
-        application_usb_products=profile.application_usb_products,
-        rom_usb_products=profile.rom_usb_products,
-    )
+    return replace(profile, build_dir=build_dir, sdkconfig=sdkconfig, sdkconfig_defaults=defaults)
 
 
 # Match the public endpoint in Kconfig and the board wrappers, including when
@@ -661,7 +646,7 @@ def candidate_ports() -> list[str]:
     return sorted(candidates)
 
 
-def _serial_port_info(port: str) -> SerialPortInfo | None:
+def _serial_port_info(port: str, infos: Sequence[SerialPortInfo] | None = None) -> SerialPortInfo | None:
     aliases = {port}
     # macOS exposes the same USB serial interface through paired callout (cu)
     # and terminal (tty) device nodes. Environment files often retain the tty
@@ -671,7 +656,8 @@ def _serial_port_info(port: str) -> SerialPortInfo | None:
         if port.startswith(source):
             aliases.add(destination + port[len(source) :])
             break
-    return next((info for info in serial_port_infos() if info.device in aliases), None)
+    ports = serial_port_infos() if infos is None else infos
+    return next((info for info in ports if info.device in aliases), None)
 
 
 def _port_has_product(port: str, expected_products: Sequence[str]) -> bool:
@@ -699,7 +685,7 @@ def _claims(products: Sequence[str], folded_product: str) -> bool:
 
 def _check_port_identity(profile: Profile, port: str, product: str) -> None:
     """Reject an ambiguous automatic selection for board-checked profiles."""
-    if not profile.board_config or not product:
+    if not profile.board_config:
         return
     folded = product.casefold()
     others = [other for name, other in load_profiles().items() if name != profile.name]
@@ -726,6 +712,11 @@ def _check_port_identity(profile: Profile, port: str, product: str) -> None:
                 f"{port} is a {product} download port, which the {names} boards present "
                 "alike; pass --port once the board at it is known"
             )
+        return
+    if not _claims(profile.application_usb_products, folded):
+        raise FirmwareToolError(
+            f"{port} does not identify the {profile.name} board; pass --port once its board is known"
+        )
 
 
 def _validate_requested_port(port: str) -> None:
@@ -809,11 +800,9 @@ def resolve_port(
         )
     candidate = candidates[0]
     info = _serial_port_info(candidate)
-    if info is not None and isinstance(info.product, str):
-        _check_port_identity(profile, candidate, info.product)
-    if _is_application_port(profile, candidate) or _is_rom_port(
-        profile, candidate
-    ):
+    _check_port_identity(profile, candidate, info.product if info else "")
+    if info and (_claims(profile.application_usb_products, info.product.casefold())
+                 or _claims(profile.rom_usb_products, info.product.casefold())):
         return candidate
     matched, output = probe_port(profile, candidate, before=probe_before)
     if not matched:
@@ -847,18 +836,33 @@ def _wait_for_rom_port(
     application_port: str,
     location: str,
     *,
+    existing_rom_ports: frozenset[str] = frozenset(),
     timeout_seconds: float = 8.0,
 ) -> str:
     deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        for info in serial_port_infos():
-            if location and info.location != location:
-                continue
-            if info.product.casefold() in {
-                product.casefold() for product in profile.rom_usb_products
-            }:
-                return info.device
-        time.sleep(0.05)
+    seen: set[str] = set()
+    while True:
+        ports = serial_port_infos()
+        candidates = {
+            info.device for info in ports
+            if info.device not in existing_rom_ports and (not location or info.location == location)
+            and _claims(profile.rom_usb_products, info.product.casefold())
+        }
+        seen.update(candidates)
+        if len(seen) > 1:
+            raise FirmwareToolError("multiple new ROM ports appeared; pass --port for the intended download port")
+        application_present = any(
+            info.device == application_port and _claims(profile.application_usb_products, info.product.casefold())
+            for info in ports
+        )
+        # A physical location identifies the device as soon as it appears. Without
+        # one, observe the whole handover so staggered arrivals are not resolved by order.
+        remaining = deadline - time.monotonic()
+        if candidates and not application_present and (location or remaining <= 0):
+            return next(iter(candidates))
+        if remaining <= 0:
+            break
+        time.sleep(min(0.05, remaining))
     raise FirmwareToolError(
         "USB automatic download was requested, but the matching ROM port "
         f"did not appear within {timeout_seconds:g}s"
@@ -876,14 +880,17 @@ def resolve_flash_port(
         environ,
         probe_before=profile.flash_before,
     )
-    if not _is_application_port(profile, port):
+    ports = serial_port_infos()
+    info = _serial_port_info(port, ports)
+    if info is None or not _claims(profile.application_usb_products, info.product.casefold()):
         return port
 
-    info = _serial_port_info(port)
-    location = info.location if info else ""
+    existing_rom_ports = frozenset(
+        p.device for p in ports if _claims(profile.rom_usb_products, p.product.casefold())
+    )
     print(f"==> Requesting USB automatic download on {port}", flush=True)
     _request_usb_auto_download(port)
-    rom_port = _wait_for_rom_port(profile, port, location)
+    rom_port = _wait_for_rom_port(profile, info.device, info.location, existing_rom_ports=existing_rom_ports)
     print(f"==> ROM port ready: {rom_port}", flush=True)
     return rom_port
 
@@ -1004,6 +1011,75 @@ def built_board_symbol(build_dir: Path) -> str | None:
     return match.group(1) if match else None
 
 
+def _verify_app_image(profile: Profile) -> None:
+    """Check the app at the exact offset and path esptool will write."""
+    manifest_path = profile.build_dir / "flasher_args.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        app = manifest["app"]
+        image_path = profile.build_dir / manifest["flash_files"][app["offset"]]
+        if image_path != profile.build_dir / app["file"]:
+            raise FirmwareToolError(f"app and flash_files disagree in {manifest_path}")
+        image = image_path.read_bytes()
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise FirmwareToolError(f"cannot read the application image from {manifest_path}: {error}") from error
+
+    # ESP image header (24), first segment header (8), esp_app_desc_t (256).
+    segment_end = 32 + int.from_bytes(image[28:32], "little")
+    app_magic = int.from_bytes(image[32:36], "little")
+    if not (288 <= segment_end <= len(image) and image[:1] == b"\xe9" and app_magic == 0xABCD5432):
+        raise FirmwareToolError(f"{image_path} has no valid ESP-IDF app descriptor")
+    # The ESP checksum ends on a 16-byte boundary after the final segment.
+    # A signed image may have further padding and a signature after the digest.
+    offset = 24
+    checksum = 0xEF
+    for _ in range(image[1]):
+        data_start = offset + 8
+        if data_start > len(image):
+            raise FirmwareToolError(f"truncated application segment in {image_path}")
+        offset = data_start + int.from_bytes(image[offset + 4:data_start], "little")
+        if offset > len(image):
+            raise FirmwareToolError(f"truncated application segment in {image_path}")
+        if not image[23]:
+            for byte in memoryview(image)[data_start:offset]:
+                checksum ^= byte
+    end = (offset + 16) & ~15
+    if not image[1] or end > len(image) or image[23] not in (0, 1):
+        raise FirmwareToolError(f"invalid application image layout in {image_path}")
+    if image[23] and hashlib.sha256(memoryview(image)[:end]).digest() != image[end:end + 32]:
+        raise FirmwareToolError(f"application image digest does not match in {image_path}")
+
+    if not image[23] and checksum != image[end - 1]:
+        raise FirmwareToolError(f"application image checksum does not match in {image_path}")
+
+    signature = b"MPXBOARD\0"
+    if image.startswith(signature, 288):
+        identity = image[288 + len(signature):min(segment_end, 352)]
+        correct_board = identity.startswith(profile.name.encode("ascii") + b"\0")
+    else:
+        # Older S31 releases have no custom descriptor. Match their actual read-only
+        # USB product and firmware target strings, and the ELF digest written by elf2image.
+        rodata = image[288:segment_end]
+        matches = [
+            board.name for board in load_profiles().values()
+            if board.board_config and board.target == profile.target
+            and b"\0" + board.name.encode("ascii") + b"\0" in rodata
+            and any(product.encode("utf-8") + b"\0" in rodata for product in board.application_usb_products)
+        ]
+        correct_board = matches == [profile.name]
+    if not correct_board:
+        raise FirmwareToolError(f"{image_path} does not identify a verified {profile.name} image; rebuild {profile.name}")
+    try:
+        with (profile.build_dir / "micropixel.elf").open("rb") as elf:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: elf.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as error:
+        raise FirmwareToolError(f"cannot verify the app ELF: {error}") from error
+    if digest.digest() != image[176:208]:
+        raise FirmwareToolError(f"application and ELF do not match in {profile.build_dir}; rebuild {profile.name}")
+
+
 def ensure_built_board(profile: Profile) -> None:
     """The image in the build directory is the profile's board, before a port is opened."""
     if profile.board_config is None:
@@ -1021,6 +1097,19 @@ def ensure_built_board(profile: Profile) -> None:
             f"not for the {profile.name} profile; an image of another board on the same chip "
             "would be flashed without a complaint"
         )
+
+    _verify_app_image(profile)
+
+
+def _build_output_lock(build_dir: Path) -> Path:
+    # A prebuilt image can live outside a read-only checkout. Lock the canonical
+    # output path across checkouts, outside the directory that fullclean removes.
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(build_dir.resolve())))).hexdigest()
+    configured = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME")
+    cache = Path(configured) if configured and os.path.isabs(configured) else (
+        Path.home() / "AppData" / "Local" if os.name == "nt" else Path.home() / ".cache"
+    )
+    return cache / "micropixel" / "build-locks" / key
 
 
 def _flashed_reference(path: str) -> str:
@@ -1150,36 +1239,35 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(resolve_port(profile, args.port))
             return 0
 
-        if args.action in ("build", "flash"):
-            profile = apply_remote_control_env(profile)
+        if args.action in ("build", "fullclean", "flash", "flash-built"):
+            # Keep the checked files stable through USB handover and writing. A flash
+            # does not use the managed components and can overlap another board's build.
+            with shared_idf_lock(
+                profile, args.action, lock_path=_build_output_lock(profile.build_dir), label="Build directory"
+            ):
+                if args.action in ("build", "flash"):
+                    profile = apply_remote_control_env(profile)
+                validate_profile_files(profile)
+                idf_py = locate_idf_py()
+                if args.action != "flash-built":
+                    action = "fullclean" if args.action == "fullclean" else "build"
+                    if action == "build":
+                        profile.build_dir.mkdir(parents=True, exist_ok=True)
+                    with shared_idf_lock(profile, action):
+                        run_idf(idf_command(profile, idf_py, (action,)))
+                if args.action in ("flash", "flash-built"):
+                    if args.action == "flash-built" and not (profile.build_dir / "micropixel.elf").is_file():
+                        raise FirmwareToolError(
+                            f"Host ELF missing: {profile.build_dir / 'micropixel.elf'}; build the profile first"
+                        )
+                    ensure_built_board(profile)
+                    port = resolve_flash_port(profile, args.port)
+                    baud = resolve_baud(profile, args.baud)
+                    run_esptool_flash(profile, port, baud)
+            return 0
 
         validate_profile_files(profile)
         idf_py = locate_idf_py()
-        if args.action == "build":
-            profile.build_dir.mkdir(parents=True, exist_ok=True)
-            with shared_idf_lock(profile, args.action):
-                run_idf(idf_command(profile, idf_py, ("build",)))
-            return 0
-        if args.action == "fullclean":
-            with shared_idf_lock(profile, args.action):
-                run_idf(idf_command(profile, idf_py, ("fullclean",)))
-            return 0
-
-        if args.action == "flash":
-            profile.build_dir.mkdir(parents=True, exist_ok=True)
-            with shared_idf_lock(profile, "build"):
-                run_idf(idf_command(profile, idf_py, ("build",)))
-        if args.action in ("flash", "flash-built"):
-            if args.action == "flash-built" and not (profile.build_dir / "micropixel.elf").is_file():
-                raise FirmwareToolError(
-                    f"Host ELF missing: {profile.build_dir / 'micropixel.elf'}; build the profile first"
-                )
-            ensure_built_board(profile)
-            port = resolve_flash_port(profile, args.port)
-            baud = resolve_baud(profile, args.baud)
-            run_esptool_flash(profile, port, baud)
-            return 0
-
         elf = profile.build_dir / "micropixel.elf"
         if not elf.is_file():
             raise FirmwareToolError(f"Host ELF missing: {elf}; build the profile first")

@@ -68,6 +68,9 @@
 namespace micropixel::platform {
 namespace {
 
+// ESP-IDF places the board identity immediately after esp_app_desc in the image.
+constexpr char kImageTarget[] __attribute__((section(".rodata_custom_desc"), aligned(1))) = "MPXBOARD\0candis";
+
 // Dock and module attachment pulses run at full strength; the fitted coin motor is weak below that.
 constexpr uint16_t kSystemPulsePerMille = 1000U;
 // A Dock device that failed its bring-up is retried every this many monitor rounds while
@@ -727,7 +730,7 @@ esp_err_t CandisBoard::Register(BoardContext& context) {
     BoardRegistration& registration = registration_.emplace(device::BoardInfo{
         .board = "Candis",
         .host_chip = "ESP32-S31",
-        .firmware_target = "candis",
+        .firmware_target = kImageTarget + sizeof("MPXBOARD"),
         .wifi_coprocessor = "Native ESP32-S31",
         .touch_controller = "CST9220",
         .display =
