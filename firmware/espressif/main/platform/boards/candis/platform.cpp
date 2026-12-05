@@ -932,6 +932,9 @@ bool RegisterAutoSleepCallbacks() {
         registered = true;
         return true;
     }
+    // IDF can link enter_cb before allocation of exit_cb fails. Both functions
+    // belong exclusively to this registration. Remove any partial pair before retry.
+    (void)esp_pm_light_sleep_unregister_cbs(&config);
     ESP_LOGW(board_detail::kTag, "automatic light sleep unavailable: %s", esp_err_to_name(status));
     return false;
 }
@@ -1019,14 +1022,9 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
     }
 
     esp_pm_config_t saved_clocks{};
-    // Automatic light sleep while the station stays associated, with GPIO0 left alone: the
-    // PWRON line stays an ordinary edge interrupt and the periodic task recheck in
-    // WaitForConnectedWake() is what notices a press (a timer wake, not a level wake). The
-    // earlier attempt tied this to PrepareForLightSleep()'s level-wake arming, and that
-    // coupling was the failure: GPIO0 is the shared open-drain TG28/RX8130CE line, so the
-    // arming refused while it was held low and the sleep was switched off (35 mA), while the
-    // level wake sharing the edge interrupt type produced spurious screen-on. Keep the two
-    // independent; the keyboard latency of the recheck is the price and is tuned separately.
+    // GPIO0 is the shared open-drain TG28/RX8130CE interrupt. Keep it edge-triggered
+    // during connected standby. WaitForConnectedWake() polls for PWRON on timer wakes,
+    // so another source holding GPIO0 low cannot prevent automatic light sleep.
     const esp_pm_config_t standby_clocks{
         .max_freq_mhz = 240,
         .min_freq_mhz = CONFIG_XTAL_FREQ,
@@ -1219,13 +1217,13 @@ std::expected<void, device::PowerError> CandisBoard::SleepCycle() {
         // and the alternative is either corrupting the card or giving up the sleep.
         card_drained_ = state_.card.Release();
     }
+    esp_err_t park_status = ESP_ERR_TIMEOUT;
     if (card_drained_) {
-        dock_.Stop();
+        park_status = dock_.Stop();
     } else {
         ESP_LOGE(board_detail::kTag, "card traffic did not drain; keeping the expansion rail up");
     }
     // A slow transfer keeps its card, slot and power until it completes.
-    esp_err_t park_status = card_drained_ ? ESP_OK : ESP_ERR_TIMEOUT;
     if (park_status == ESP_OK && motor_ready_) {
         park_status = motor_.Suspend();
         if (park_status != ESP_OK) {

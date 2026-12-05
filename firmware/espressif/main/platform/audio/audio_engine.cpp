@@ -33,12 +33,8 @@ constexpr uint32_t kAudioTaskStackSize = 4096U;
 constexpr BaseType_t kAudioTaskCore = task_policy::kSystemCore;
 constexpr uint32_t kAudioIdleGraceMs = 10000U;
 constexpr uint32_t kOutputRetryDelayMs = 250U;
-// Automatic retries for one playback request. A sink that takes each attempt and then
-// fails on a later block used to be started again for as long as the request lasted, and
-// with it the codec rail on boards that power the codec per request (observed: four power
-// cycles for one foreground request). One retry is kept for the transient failure; the
-// budget is replenished only by output that ran for a while, so a request that keeps
-// failing from the start is given up until the next one.
+// Allow one automatic retry per playback request. Replenish the budget only after
+// sustained output to avoid repeatedly cycling the codec rail on early write errors.
 constexpr uint32_t kOutputRetryBudget = 1U;
 constexpr uint32_t kOutputStableChunks = 256U;
 constexpr uint32_t kPowerOffRetryDelayMs = 2000U;

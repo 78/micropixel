@@ -49,7 +49,8 @@ class SensorPeripheral final : public device::SensorPeripheral {
         {kAcceleration, MICROPIXEL_SENSOR_ACCELERATION, acceleration_, "candis_accel"},
         {kAngularVelocity, MICROPIXEL_SENSOR_ANGULAR_VELOCITY, angular_velocity_, "candis_gyro"},
     }};
-    sensors::PolledVectorSensorPeripheral peripheral_{channels_, "candis_sensors"};
+    sensors::PolledVectorSensorPeripheral peripheral_{channels_, "candis_sensors",
+                                                      MICROPIXEL_SENSOR_PLACEMENT_EXTERNAL};
     // Set once the polled channels are prepared; a later Initialize() only re-adopts the chip.
     bool peripheral_ready_{};
 };

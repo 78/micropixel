@@ -73,6 +73,7 @@ void TestChannelsAndLifecycle() {
         }
         micropixel_sensor_info_t info{};
         assert(peripheral.GetInfo(2, info) == MICROPIXEL_STATUS_OK);
+        assert(info.placement == MICROPIXEL_SENSOR_PLACEMENT_BUILT_IN);
         assert(info.kind == MICROPIXEL_SENSOR_MAGNETIC_FIELD && info.value_count == 3);
         assert(info.min_interval_us == 10000 && info.max_interval_us == 60000000);
         assert(info.placement == MICROPIXEL_SENSOR_PLACEMENT_BUILT_IN);
@@ -155,11 +156,15 @@ void TestTimerFailureAndInvalidChannels() {
         {1, MICROPIXEL_SENSOR_ACCELERATION, driver, "accel"},
     }};
     {
-        PolledVectorSensorPeripheral peripheral(channel, "test");
+        PolledVectorSensorPeripheral peripheral(channel, "test", MICROPIXEL_SENSOR_PLACEMENT_EXTERNAL);
         fail_timer_create = true;
         assert(peripheral.Initialize(executor) == ESP_OK);
+        micropixel_sensor_info_t info{};
+        assert(peripheral.GetInfo(1, info) == MICROPIXEL_STATUS_OK);
+        assert(info.placement == MICROPIXEL_SENSOR_PLACEMENT_EXTERNAL);
+        assert(peripheral.Start(1, 20000) == MICROPIXEL_STATUS_RESOURCE_EXHAUSTED);
         fail_timer_create = false;
-        assert(peripheral.Start(1, 20000) == MICROPIXEL_STATUS_NOT_FOUND);
+        assert(peripheral.Start(1, 20000) == MICROPIXEL_STATUS_OK);
     }
     std::array<PolledVectorSensorPeripheral::Channel, 2> duplicates{{
         {1, MICROPIXEL_SENSOR_ACCELERATION, driver, "a"},

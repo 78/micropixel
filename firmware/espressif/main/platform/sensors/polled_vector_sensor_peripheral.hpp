@@ -27,15 +27,16 @@ class PolledVectorSensorPeripheral final : public device::SensorPeripheral {
         drivers::VectorSensor& driver_;
         const char* timer_name_;
         PolledVectorSensorPeripheral* owner_{};
-        esp_timer_handle_t timer_{};
+        std::atomic<esp_timer_handle_t> timer_{};
         device::SensorValues latest_{};
         std::atomic<bool> active_{};
         std::atomic<bool> pending_{};
         int32_t status_{MICROPIXEL_STATUS_WOULD_BLOCK};
     };
 
-    PolledVectorSensorPeripheral(std::span<Channel> channels, const char* log_tag)
-        : channels_(channels), log_tag_(log_tag) {}
+    PolledVectorSensorPeripheral(std::span<Channel> channels, const char* log_tag,
+                                 micropixel_sensor_placement_t placement = MICROPIXEL_SENSOR_PLACEMENT_BUILT_IN)
+        : channels_(channels), log_tag_(log_tag), placement_(placement) {}
     ~PolledVectorSensorPeripheral() override;
 
     // Drivers are initialized by the board before timers are prepared. Failure
@@ -49,6 +50,7 @@ class PolledVectorSensorPeripheral final : public device::SensorPeripheral {
 
    private:
     [[nodiscard]] Channel* FindChannel(device::PeripheralChannelId channel) const;
+    [[nodiscard]] static esp_err_t PrepareTimer(Channel& channel);
     [[nodiscard]] esp_err_t Quiesce(Channel& channel);
     void ResetCache(Channel& channel);
     static void TimerExpired(void* context);
@@ -56,6 +58,7 @@ class PolledVectorSensorPeripheral final : public device::SensorPeripheral {
 
     std::span<Channel> channels_;
     const char* log_tag_;
+    micropixel_sensor_placement_t placement_;
     buses::I2cExecutor* executor_{};
     portMUX_TYPE cache_lock_ = portMUX_INITIALIZER_UNLOCKED;
 };

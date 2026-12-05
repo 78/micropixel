@@ -90,7 +90,7 @@ class Dock final {
     void StopMonitoring();
     // Stops watching and releases the bus and the switch. The board takes the Dock's
     // devices down before calling this; nothing is announced any more.
-    void Stop();
+    [[nodiscard]] esp_err_t Stop();
 
     [[nodiscard]] DockPresence presence() const { return presence_.load(std::memory_order_acquire); }
     // Whether the connector is known to be empty, as opposed to not identified yet: a
@@ -138,7 +138,8 @@ class Dock final {
     [[nodiscard]] Answer Probe(uint8_t address, bool* completed = nullptr) const;
     // `count` answers in a row, `kSettleDelay` apart, equal to the one just seen.
     [[nodiscard]] bool Confirm(uint8_t address, Answer answer, uint32_t count) const;
-    [[nodiscard]] esp_err_t ReadDescriptor(uint8_t address, Image& image) const;
+    [[nodiscard]] esp_err_t ReadDescriptor(uint8_t address, Image& image);
+    [[nodiscard]] esp_err_t RemoveDescriptor();
     // Restarts the controller and clocks a slave that still holds SDA low.
     void RecoverBus() const;
     [[nodiscard]] static DockPresence Classify(const Image& image, DockIdentity& identity, DockProbe& probe);
@@ -148,6 +149,7 @@ class Dock final {
     PowerController& power_;
     Callbacks callbacks_{};
     i2c_master_bus_handle_t bus_{};
+    i2c_master_dev_handle_t descriptor_{};
     TaskHandle_t monitor_{};
     StaticSemaphore_t stopped_storage_{};
     SemaphoreHandle_t stopped_{};

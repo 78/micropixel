@@ -56,7 +56,7 @@ esp_err_t ReadOutputs(void* argument) {
 
 }  // namespace
 
-Dock::~Dock() { Stop(); }
+Dock::~Dock() { (void)Stop(); }
 
 esp_err_t Dock::Start(Callbacks callbacks, bool probe_first) {
     if (monitor_ != nullptr) {
@@ -96,9 +96,8 @@ esp_err_t Dock::Start(Callbacks callbacks, bool probe_first) {
         const esp_err_t bus_status = i2c_new_master_bus(&config, &bus_);
         if (bus_status != ESP_OK) {
             ESP_LOGE(kTag, "Dock I2C bus unavailable: %s", esp_err_to_name(bus_status));
-            (void)power_.DisableRail(Rail::kExpansion);
-            expansion_raised_ = false;
-            return bus_status;
+            const esp_err_t cleanup = Stop();
+            return cleanup == ESP_OK ? bus_status : cleanup;
         }
 
         // A module that is seated on a slot the switch does not power can hold a line
@@ -181,26 +180,28 @@ void Dock::StopMonitoring() {
     empty_rounds_.store(0U, std::memory_order_release);
 }
 
-void Dock::Stop() {
+esp_err_t Dock::Stop() {
     StopMonitoring();
+    ESP_RETURN_ON_ERROR(RemoveDescriptor(), kTag, "detach Dock EEPROM");
     if (bus_ != nullptr) {
-        (void)i2c_del_master_bus(bus_);
+        ESP_RETURN_ON_ERROR(i2c_del_master_bus(bus_), kTag, "release Dock I2C bus");
         bus_ = nullptr;
     }
     // i2c_del_master_bus() clears the output/OD configuration but leaves the internal
     // pull-ups enabled. With the Dock unpowered across a sleep, a clamped SDA/SCL then
     // leaks through the pull-up, so the two lines are released explicitly.
-    for (gpio_num_t line : {board::kDockI2cData, board::kDockI2cClock}) {
-        (void)gpio_pullup_dis(line);
-    }
     if (expansion_raised_) {
-        (void)power_.DisableRail(Rail::kExpansion);
+        for (gpio_num_t line : {board::kDockI2cData, board::kDockI2cClock}) {
+            ESP_RETURN_ON_ERROR(gpio_pullup_dis(line), kTag, "release Dock I2C pull-up");
+        }
+        ESP_RETURN_ON_ERROR(power_.DisableRail(Rail::kExpansion), kTag, "switch off Dock power");
         expansion_raised_ = false;
     }
     for (Seat& seat : seats_) {
         seat.responding.store(false, std::memory_order_release);
     }
     SetPresence(DockPresence::kAbsent, DockIdentity{}, DockProbe::kNoResponse);
+    return ESP_OK;
 }
 
 DockIdentity Dock::identity() const {
@@ -477,7 +478,18 @@ bool Dock::Confirm(uint8_t address, Answer answer, uint32_t count) const {
     return true;
 }
 
-esp_err_t Dock::ReadDescriptor(uint8_t address, Image& image) const {
+esp_err_t Dock::RemoveDescriptor() {
+    if (descriptor_ != nullptr) {
+        const esp_err_t status = i2c_master_bus_rm_device(descriptor_);
+        if (status != ESP_OK) {
+            return status;
+        }
+        descriptor_ = nullptr;
+    }
+    return ESP_OK;
+}
+
+esp_err_t Dock::ReadDescriptor(uint8_t address, Image& image) {
     if (bus_ == nullptr) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -485,15 +497,15 @@ esp_err_t Dock::ReadDescriptor(uint8_t address, Image& image) const {
     config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     config.device_address = address;
     config.scl_speed_hz = kBusSpeedHz;
-    i2c_master_dev_handle_t descriptor = nullptr;
-    esp_err_t status = i2c_master_bus_add_device(bus_, &config, &descriptor);
+    ESP_RETURN_ON_ERROR(RemoveDescriptor(), kTag, "release previous Dock EEPROM");
+    esp_err_t status = i2c_master_bus_add_device(bus_, &config, &descriptor_);
     if (status != ESP_OK) {
         return status;
     }
     const uint8_t offset = 0U;
     status =
-        i2c_master_transmit_receive(descriptor, &offset, sizeof(offset), image.data(), image.size(), kReadTimeoutMs);
-    const esp_err_t removed = i2c_master_bus_rm_device(descriptor);
+        i2c_master_transmit_receive(descriptor_, &offset, sizeof(offset), image.data(), image.size(), kReadTimeoutMs);
+    const esp_err_t removed = RemoveDescriptor();
     return status == ESP_OK ? removed : status;
 }
 
