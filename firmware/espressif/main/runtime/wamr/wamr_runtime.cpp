@@ -35,6 +35,14 @@ constexpr unsigned kPsramAllocationThreshold = 4U * 1024U;
 #else
 constexpr unsigned kPsramAllocationThreshold = 16U * 1024U;
 #endif
+#if CONFIG_MICROPIXEL_WAMR_EXEC_ENV_IN_PSRAM
+// WAMR allocates the execution environment and its Wasm stack as one block.
+// Scope the smaller PSRAM cutoff to this call so module-instance metadata and
+// allocations on other threads keep their usual placement.
+thread_local unsigned wamr_psram_cutoff = kPsramAllocationThreshold;
+#else
+constexpr unsigned wamr_psram_cutoff = kPsramAllocationThreshold;
+#endif
 constexpr uintptr_t kWamrAllocationAlignment = 8U;
 constexpr uint32_t kAotTargetInfoSection = 0U;
 constexpr uint32_t kAotTargetInfoSize = 48U;
@@ -159,10 +167,10 @@ void* WamrMalloc(unsigned size) {
         return nullptr;
     }
 
-    const uint32_t caps =
-        size >= kPsramAllocationThreshold ? MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT : MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    void* origin = size >= kPsramAllocationThreshold ? AllocateGuestPsram(static_cast<size_t>(size) + kOverhead)
-                                                     : heap_caps_malloc(static_cast<size_t>(size) + kOverhead, caps);
+    const bool psram = size >= wamr_psram_cutoff;
+    const size_t allocation_bytes = static_cast<size_t>(size) + kOverhead;
+    void* origin = psram ? AllocateGuestPsram(allocation_bytes)
+                         : heap_caps_malloc(allocation_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (origin == nullptr) {
         LogAllocationFailure("malloc", size);
         return nullptr;
@@ -175,7 +183,7 @@ void* WamrMalloc(unsigned size) {
     header->origin = origin;
     header->size = size;
 
-    if (size >= kPsramAllocationThreshold) {
+    if (psram) {
         ESP_LOGI(kTag, "WAMR large allocation: requested=%u ptr=%p region=PSRAM", size,
                  reinterpret_cast<void*>(aligned));
     }
@@ -198,8 +206,13 @@ void* WamrRealloc(void* memory, unsigned size) {
         LogAllocationFailure("realloc", size);
         return nullptr;
     }
+#if CONFIG_MICROPIXEL_WAMR_EXEC_ENV_IN_PSRAM
+    // The old block may have been placed with the temporary execution-environment cutoff.
+    const bool old_psram = esp_ptr_external_ram(memory);
+#else
     const bool old_psram = old_size >= kPsramAllocationThreshold;
-    const bool new_psram = size >= kPsramAllocationThreshold;
+#endif
+    const bool new_psram = size >= wamr_psram_cutoff;
     const size_t old_allocation_bytes = static_cast<size_t>(old_size) + kOverhead;
     const size_t new_allocation_bytes = static_cast<size_t>(size) + kOverhead;
     const size_t psram_growth = new_psram ? (old_psram && new_allocation_bytes > old_allocation_bytes
@@ -430,7 +443,14 @@ std::expected<void, WamrFailure> GuestInstance::CreateExecEnv() {
         return std::unexpected(
             MakeFailure(WamrError::kExecEnvironmentCreation, "invalid Guest state for exec_env creation"));
     }
+#if CONFIG_MICROPIXEL_WAMR_EXEC_ENV_IN_PSRAM
+    constexpr unsigned kExecEnvCutoff = std::min<unsigned>(kPsramAllocationThreshold, kExecStackSize);
+    const unsigned saved_cutoff = std::exchange(wamr_psram_cutoff, kExecEnvCutoff);
+#endif
     exec_env_ = wasm_runtime_create_exec_env(instance_, kExecStackSize);
+#if CONFIG_MICROPIXEL_WAMR_EXEC_ENV_IN_PSRAM
+    wamr_psram_cutoff = saved_cutoff;
+#endif
     if (exec_env_ == nullptr) {
         return std::unexpected(MakeFailure(WamrError::kExecEnvironmentCreation, "exec_env creation failed"));
     }

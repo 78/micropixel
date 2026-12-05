@@ -1,5 +1,15 @@
 menu "WAMR application quotas"
 
+    config MICROPIXEL_WAMR_EXEC_ENV_IN_PSRAM
+        bool "Allocate the Host-created WAMR execution workspace in PSRAM"
+        depends on SPIRAM
+        default n
+        help
+            Allocate the main execution environment and its Wasm operand stack
+            from the Guest PSRAM budget. Boards can enable this when their
+            internal heap includes slow memory. The native pthread stack and
+            module-instance allocations keep their normal placement.
+
     config MICROPIXEL_HEAP_CHECKPOINTS
         bool "Check Host heap at Guest service and lifecycle boundaries"
         default n
@@ -182,6 +192,13 @@ menu "MicroPixel board backends"
             Camera, microphones, keys, SD card and the PMIC power key remain
             outside this board profile.
 
+    config MICROPIXEL_BOARD_CANDIS
+        bool "Candis"
+        depends on IDF_TARGET_ESP32S31
+        help
+            Candis core board with ST7801N AMOLED, CST9220 touch, TG28 power
+            management and the optional Candis Dock baseboard.
+
     config MICROPIXEL_BOARD_ESP_MOSAICO
         bool "ESP-Mosaico"
         depends on IDF_TARGET_ESP32S31
@@ -341,6 +358,21 @@ menu "MicroPixel board backends"
             transfer. Board sdkconfig defaults must select this explicitly;
             the board backend does not force it.
 
+    config MICROPIXEL_POWER_KEY_MENU
+        bool
+        default y if MICROPIXEL_BOARD_CANDIS
+
+    config MICROPIXEL_CANDIS_LVGL_DOUBLE_BUFFER
+        bool "Use two LVGL partial buffers on Candis"
+        depends on MICROPIXEL_BOARD_CANDIS
+        default n
+        help
+            Allocate two LVGL draw buffers. LVGL then renders the next area while
+            the previous one is still being copied into the panel shadow, instead
+            of waiting for the copy. This remains partial rendering; it does not
+            allocate a second panel shadow. Board sdkconfig defaults must select
+            this explicitly; the board backend does not force it.
+
     config MICROPIXEL_APP_SURFACE_HW_MIN_AREA_PIXELS
         int "Minimum App Surface operation sent to PPA/DMA2D"
         depends on SOC_PPA_SUPPORTED || SOC_DMA2D_SUPPORTED
@@ -494,6 +526,15 @@ menu "MicroPixel Remote Control"
             flow. The user-facing Remote Control switch defaults to on when a
             service hostname is configured and to off otherwise. A saved user
             choice in sys_store takes precedence on later boots.
+
+    config MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+        bool "Quiesce the HTTP/3 client before board sleep"
+        depends on MICROPIXEL_BOARD_CANDIS && MICROPIXEL_REMOTE_CONTROL_AGENT
+        default n
+        help
+            Pause new remote work during a board sleep cycle. An outstanding
+            network request can finish after wake. The Candis profile serializes
+            transport stop waits with the board sleep transition.
 
     config MICROPIXEL_REMOTE_CONTROL_HOST
         string "Control service hostname"

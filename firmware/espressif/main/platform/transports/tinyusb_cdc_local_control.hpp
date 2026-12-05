@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -25,6 +26,11 @@ class TinyUsbCdcLocalControl final : public DevelopmentLocalControlTransport {
               void* context) override;
     void Unbind(void* context) override;
     void NotifyResponseReady() override;
+
+    // Pair these around an uninstall/reinstall of the board-owned TinyUSB driver.
+    // Suspend returns once every outstanding TinyUSB I/O call has left the driver.
+    void SuspendInterface();
+    void ResumeInterface();
 
     void LockOutput() override;
     [[nodiscard]] bool WriteAll(const void* data, size_t size) override;
@@ -49,6 +55,9 @@ class TinyUsbCdcLocalControl final : public DevelopmentLocalControlTransport {
     char* command_{};
     uint8_t* io_workspace_{};
     AsciiLineFramer line_framer_{};
+    std::recursive_mutex interface_mutex_;
+    std::atomic<bool> interface_available_{true};
+    bool reset_input_{};
     TaskHandle_t task_{};
     tinyusb_cdcacm_itf_t interface_{};
     inline static std::atomic<TinyUsbCdcLocalControl*> active_instance_{};

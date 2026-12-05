@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -11,6 +12,7 @@
 
 #include "device/contracts/board_info.hpp"
 #include "device/contracts/input.hpp"
+#include "device/contracts/power.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -46,6 +48,7 @@ class RemoteControlAgent final {
     ~RemoteControlAgent();
 
     [[nodiscard]] bool Start(bool enabled);
+    [[nodiscard]] std::expected<void, device::PowerError> EnterLowPower(device::Power& power);
     void Stop();
     void Stop(TickType_t timeout);
     [[nodiscard]] bool SetEnabled(bool enabled);
@@ -121,6 +124,7 @@ class RemoteControlAgent final {
     [[nodiscard]] uint32_t WaitForWork(TickType_t timeout);
     [[nodiscard]] bool AllocateTaskContext();
     void ReleaseTaskContext();
+    [[nodiscard]] bool FinishStop(TickType_t timeout);
     [[nodiscard]] bool QueueCommand(const Command& command);
     void SetConnectionState(host_ui::RemoteControlConnectionState state, const char* message);
     void SetIdentityInSnapshot(const Identity& identity);
@@ -180,6 +184,11 @@ class RemoteControlAgent final {
     host::network::Network& network_;
     const device::BoardInfo& board_info_;
     RemoteIdentityStore identity_store_;
+#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+    std::mutex sleep_mutex_;
+    std::condition_variable sleep_changed_;
+    bool sleep_requested_{};
+#endif
     mutable std::mutex model_mutex_;
     host_ui::RemoteControlModel model_{};
     mutable std::mutex diagnostics_mutex_;
@@ -213,6 +222,8 @@ class RemoteControlAgent final {
     protocol::Uuid device_boot_id_{};
     protocol::Uuid control_session_id_{};
     uint64_t event_sequence_{};
+    // Start and Stop run on the Host supervisor. The worker owns shutdown_requested_.
+    bool stop_pending_{};
     bool shutdown_requested_{};
     bool pairing_requested_{};
     bool pairing_cancel_requested_{};

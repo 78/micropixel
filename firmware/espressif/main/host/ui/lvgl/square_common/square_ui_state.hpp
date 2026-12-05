@@ -11,6 +11,7 @@
 #include "host/ui/lvgl/square_common/hall_scene_ui.hpp"
 #include "host/ui/lvgl/square_common/host_ui_theme.hpp"
 #include "host/ui/lvgl/square_common/layout.hpp"
+#include "host/ui/lvgl/square_common/power_menu_ui.hpp"
 #include "host/ui/lvgl/square_common/status_layer_transition.hpp"
 #include "host/ui/lvgl/square_common/status_layer_ui.hpp"
 #include "host/ui/lvgl/square_common/system_detail_ui.hpp"
@@ -168,6 +169,12 @@ class SquareSystemUiState final {
     void ApplyTheme(host_ui::SystemThemeMode mode);
     [[nodiscard]] std::expected<void, host_ui::SystemUiError> ShowShutdown(
         PrepareHardwareCallback prepare_locked = nullptr, void* prepare_context = nullptr);
+    // The power menu. Over a system page the page keeps its input and the scrim simply
+    // covers it; over a Guest App, which owns the screen, the menu borrows the pointer for
+    // as long as it is up, the way the status layer does.
+    [[nodiscard]] std::expected<void, host_ui::SystemUiError> ShowPowerMenu(host_ui::SystemUiActionSink action_sink,
+                                                                            void* action_context);
+    void DismissPowerMenu();
 
     const SquareSystemUiProfile& profile;
     lv_display_t* display{};
@@ -177,6 +184,10 @@ class SquareSystemUiState final {
     StatusLayerUi status_layer_ui;
     HallSceneUi hall_scene_ui{};
     ActionSheetPresenter action_sheets;
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    PowerMenuUi power_menu_ui;
+    bool power_menu_borrowed_pointer_{};
+#endif
     SystemMenuUi system_menu_ui;
     SystemDetailUi system_detail_ui;
     WifiSettingsUi wifi_settings_ui;

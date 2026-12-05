@@ -49,20 +49,27 @@ host_config_prepared=false
 
 usage() {
     cat <<'EOF'
-Usage: bash tools/s31.sh COMMAND [PORT] [--reset]
+Usage: bash tools/s31.sh COMMAND [BOARD] [PORT] [--reset]
 
-ESP32-S31 board aliases backed by the common firmware profile tool:
-  build-host      Incrementally build only the ESP-Mosaico Host.
+Boards: esp-mosaico (default), candis
+
+ESP32-S31 commands backed by the common firmware profile tool:
+  build-host [BOARD]
+                  Incrementally build only the Host.
   build-release   Build the Host and the seven release Apps, then create a
                   browser-flashable full image for ESP-Mosaico.
-  flash-host      Flash the already-built Host; preserve app_store and do not
+  flash-host [BOARD] [PORT]
+                  Flash the already-built Host; preserve app_store and do not
                   rebuild or rewrite SDK Demo/App Bundles.
   build-mosaico   Compatibility alias for build-host.
   build-null      Build the hardware-independent Runtime for ESP32-S31.
+  fullclean-host [BOARD]
+                  Delete only the selected board's generated build cache.
   fullclean-mosaico
                    Delete only the ESP-Mosaico generated build cache.
   flash-mosaico   Deprecated compatibility alias for flash-host; no build.
-  monitor         Monitor without rebuilding; pass --reset to capture boot logs.
+  monitor [BOARD] [PORT] [--reset]
+                  Monitor without rebuilding; pass --reset to capture boot logs.
 
 The ESP-Mosaico profile enables the CO5300 display, 78/esp_lcd_touch_cst92xx touch,
 ES8311 audio, BMI270 plus dual BMM150 sensors, battery/power-key handling,
@@ -73,6 +80,10 @@ S31_PORT and S31_BAUD can be set in the repository-root .env. An explicit PORT
 argument takes precedence; the default flash baud is 460800. Once MicroPixel
 has been flashed once, flash-host switches its application CDC into ROM
 download mode and follows the USB re-enumeration automatically.
+
+Candis shares the ESP32-S31 target with its own profile: CANDIS_HOST_BUILD_DIR,
+CANDIS_SDKCONFIG and CANDIS_PORT/CANDIS_BAUD select its build directory, sdkconfig
+and port the same way, and its default build directory is build/host-esp32s31-candis.
 
 build-host also reads MICROPIXEL_REMOTE_CONTROL_HOST, PORT,
 ALLOW_UNVERIFIED_TLS and TRUSTED_CA_DER_BASE64 from .env, matching the P4 Host
@@ -347,7 +358,7 @@ build_release() {
 run_serial_action() {
     local action="$1"
     local requested_port="$2"
-    local arguments=(esp-mosaico "$action")
+    local arguments=("$board_profile" "$action")
     if [[ -n "$requested_port" ]]; then
         arguments+=(--port "$requested_port")
     fi
@@ -357,6 +368,16 @@ run_serial_action() {
 command_name="${1:-help}"
 shift || true
 
+board_profile=esp-mosaico
+case "$command_name" in
+    build-host | flash-host | monitor | fullclean-host)
+        case "${1:-}" in
+            candis) board_profile=candis; shift ;;
+            esp-mosaico | mosaico) shift ;;
+        esac
+        ;;
+esac
+
 case "$command_name" in
     help | -h | --help)
         [[ $# -eq 0 ]] || { usage >&2; exit 2; }
@@ -365,7 +386,7 @@ case "$command_name" in
     build-host | build-mosaico)
         [[ $# -eq 0 ]] || { usage >&2; exit 2; }
         require_idf
-        build_profile esp-mosaico
+        build_profile "$board_profile"
         ;;
     build-release)
         [[ $# -eq 0 ]] || { usage >&2; exit 2; }
@@ -377,10 +398,10 @@ case "$command_name" in
         require_idf
         build_profile s31-null
         ;;
-    fullclean-mosaico)
+    fullclean-host | fullclean-mosaico)
         [[ $# -eq 0 ]] || { usage >&2; exit 2; }
         require_idf
-        python3 "$workspace_root/tools/firmware.py" esp-mosaico fullclean
+        python3 "$workspace_root/tools/firmware.py" "$board_profile" fullclean
         ;;
     flash-mosaico)
         [[ $# -le 1 ]] || { usage >&2; exit 2; }
@@ -409,7 +430,7 @@ case "$command_name" in
                 exit 2
             fi
         done
-        arguments=(esp-mosaico monitor)
+        arguments=("$board_profile" monitor)
         if [[ -n "$monitor_port" ]]; then
             arguments+=(--port "$monitor_port")
         fi

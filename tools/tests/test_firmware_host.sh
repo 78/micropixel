@@ -340,10 +340,20 @@ build_and_run synth_mixer \
     "$workspace_root/tools/tests/test_synth_mixer.cpp" \
     "$workspace_root/firmware/espressif/main/platform/audio/audio_mixer.cpp"
 
-build_and_run system_shell \
-    -pthread \
-    "$workspace_root/tools/tests/test_system_shell.cpp" \
+build_and_run audio_output_recovery -pthread -DDRAM_ATTR= \
+    "$workspace_root/tools/tests/test_audio_output_recovery.cpp" \
+    "$workspace_root/firmware/espressif/main/platform/audio/audio_engine.cpp" \
+    "$workspace_root/firmware/espressif/main/platform/audio/audio_mixer.cpp"
+for audio_case in rail persistent start stop suspend unavailable pcm flaky; do
+    "$test_output_dir/audio_output_recovery_test" "$audio_case"
+done
+
+system_shell_sources=(
+    "$workspace_root/tools/tests/test_system_shell.cpp"
     "$workspace_root/firmware/espressif/main/host/ui/system_shell.cpp"
+)
+build_and_run system_shell -pthread "${system_shell_sources[@]}"
+build_and_run system_shell_power_menu -pthread -DCONFIG_MICROPIXEL_POWER_KEY_MENU=1 "${system_shell_sources[@]}"
 
 build_and_run system_locale \
     "$workspace_root/tools/tests/test_system_locale.cpp" \
@@ -433,6 +443,14 @@ build_and_run rtc_clock_policy \
     "$workspace_root/tools/tests/device_stubs/fake_i2c_bus.cpp" \
     "$workspace_root/firmware/espressif/main/platform/drivers/rtc/rx8130.cpp" \
     "$workspace_root/firmware/espressif/main/platform/boards/m5stack-tab5/rtc_clock.cpp"
+
+build_and_run tg28_esp_driver \
+    -iquote "$workspace_root/tools/tests/device_stubs" \
+    -DESP_ERR_INVALID_RESPONSE=0x108 \
+    -DESP_ERR_NOT_SUPPORTED=0x106 \
+    "$workspace_root/tools/tests/test_tg28_esp_driver.cpp" \
+    "$workspace_root/tools/tests/device_stubs/fake_i2c_bus.cpp" \
+    "$workspace_root/firmware/espressif/main/platform/drivers/power/tg28_esp.cpp"
 
 build_and_run sector_block_storage \
     "$workspace_root/tools/tests/test_sector_block_storage.cpp" \

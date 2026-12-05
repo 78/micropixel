@@ -19,6 +19,9 @@ using PcmReadCallback = PcmReadResult (*)(void* context, int16_t* mono_samples, 
 struct PcmSource final {
     PcmReadCallback read{};
     void* context{};
+    // Optional terminal notification for a producer-owned stream. Like read,
+    // this runs on the mixer and must not block or re-enter the audio device.
+    void (*output_failed)(void* context){};
 };
 
 struct PcmCompletion final {
@@ -44,7 +47,8 @@ class Audio {
     virtual void UnbindPcmCompletionSink(void* context) = 0;
     [[nodiscard]] virtual int32_t StopAll() = 0;
     // These methods also define the owning AppSession's foreground state:
-    // ResumeAll keeps output ready, while SuspendAll permits idle shutdown.
+    // ResumeAll requests output, while SuspendAll permits idle shutdown. They
+    // acknowledge the foreground state even during asynchronous output recovery.
     [[nodiscard]] virtual int32_t SuspendAll() = 0;
     [[nodiscard]] virtual int32_t ResumeAll() = 0;
 };

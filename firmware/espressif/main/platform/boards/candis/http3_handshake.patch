@@ -1,0 +1,37 @@
+--- a/http3_async_client.cc
++++ b/http3_async_client.cc
+@@ -674,6 +674,12 @@
+         return true;
+     }
+
++    // A pending request runs on the event loop. Only its owner can reconnect
++    // or join this task after a disconnect.
++    if (xTaskGetCurrentTaskHandle() == event_loop_task_) {
++        return false;
++    }
++
+     // Cleanup stale connection if needed
+     if (needs_cleanup_.load()) {
+         ESP_LOGI(TAG, "Cleaning up stale connection...");
+@@ -825,7 +831,9 @@
+     if (!connection_->StartHandshake()) {
+         SetLastError("Failed to start QUIC handshake");
+         ESP_LOGE(TAG, "Failed to start handshake");
++        lock.unlock();
+         StopBackgroundTasks();
++        lock.lock();
+         connection_.reset();
+         CloseSocket();
+         return false;
+@@ -866,9 +874,9 @@
+         ESP_LOGE(TAG, "Connection timeout");
+     }
+
+-    // Cleanup on failure
++    // The event loop needs connection_mutex_ to finish its current iteration.
++    StopBackgroundTasks();
+     lock.lock();
+-    StopBackgroundTasks();
+     connection_.reset();
+     CloseSocket();
+     return false;

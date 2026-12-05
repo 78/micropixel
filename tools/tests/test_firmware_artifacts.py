@@ -14,6 +14,9 @@ from plan_pr_builds import select
 
 
 class FirmwareArtifacts(unittest.TestCase):
+    # Built by the PR workflow on the same rules, though the release matrix releases it not.
+    PR_ONLY = {'candis'}
+
     def selected_profiles(self, paths):
         return {entry['profile'] for entry in select(paths)}
 
@@ -29,6 +32,18 @@ class FirmwareArtifacts(unittest.TestCase):
             'firmware/espressif/main/platform/boards/esp32-s3-common/display.cpp',
         ]), {'esp-box-3', 'szpi-esp32s3', 'm5stack-cores3', 'sensecap-watcher'})
 
+    def test_pr_board_selection_covers_the_unreleased_board(self):
+        # A board outside the release matrix is selected by its directory, by a defaults
+        # file that belongs to it alone and by its wrapper, with its own wrapper arguments.
+        self.assertEqual(self.selected_profiles([
+            'firmware/espressif/main/platform/boards/candis/power_key.cpp',
+        ]), {'candis'})
+        self.assertEqual(self.selected_profiles(['firmware/espressif/sdkconfig.candis.defaults']), {'candis'})
+        self.assertEqual([entry['wrapper'] for entry in select(['tools/s31.sh']) if entry['profile'] == 'candis'],
+                         ['s31.sh build-host candis'])
+        self.assertEqual([entry['chip'] for entry in select(['tools/s31.sh']) if entry['profile'] == 'candis'],
+                         ['esp32s31'])
+
     def test_pr_shared_host_inputs_cover_all_release_boards(self):
         for path in ('firmware/espressif/main/platform/transports/log_output_lock.hpp',
                      'firmware/espressif/components/wasm-micro-runtime',
@@ -37,7 +52,7 @@ class FirmwareArtifacts(unittest.TestCase):
                      'tools/generate_builtin_fonts.py', 'tools/ci/firmware-sources.json',
                      '.github/workflows/pr-build.yml'):
             with self.subTest(path=path):
-                self.assertEqual(self.selected_profiles([path]), set(SOURCES['profiles']))
+                self.assertEqual(self.selected_profiles([path]), set(SOURCES['profiles']) | self.PR_ONLY)
 
     def test_pr_docs_and_guest_changes_do_not_require_host_builds(self):
         self.assertEqual(select(['README.md', 'docs/development/flashing.zh-CN.md',
@@ -47,10 +62,11 @@ class FirmwareArtifacts(unittest.TestCase):
 
     def test_pr_configs_and_wrappers_select_only_affected_profiles(self):
         self.assertEqual(self.selected_profiles(['tools/p4.sh']), {'metalio-claw4'})
-        self.assertEqual(self.selected_profiles(['tools/s31.sh']), {'esp-mosaico'})
+        self.assertEqual(self.selected_profiles(['tools/s31.sh']), {'esp-mosaico', 'candis'})
         self.assertEqual(self.selected_profiles(['firmware/espressif/sdkconfig.s3-watcher.defaults']),
                          {'sensecap-watcher'})
-        self.assertEqual(self.selected_profiles(['firmware/espressif/sdkconfig.defaults']), set(SOURCES['profiles']))
+        self.assertEqual(self.selected_profiles(['firmware/espressif/sdkconfig.defaults']),
+                         set(SOURCES['profiles']) | self.PR_ONLY)
 
     def test_empty_pr_plan_skips_compilation_with_valid_matrix_output(self):
         with tempfile.TemporaryDirectory() as temporary:

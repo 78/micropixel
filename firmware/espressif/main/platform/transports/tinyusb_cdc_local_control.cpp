@@ -88,14 +88,32 @@ void TinyUsbCdcLocalControl::NotifyResponseReady() {
     }
 }
 
+void TinyUsbCdcLocalControl::SuspendInterface() {
+    // Cancel long writes before waiting for an in-progress read or flush.
+    interface_available_.store(false, std::memory_order_release);
+    std::lock_guard lock(interface_mutex_);
+    reset_input_ = true;
+}
+
+void TinyUsbCdcLocalControl::ResumeInterface() {
+    interface_available_.store(true, std::memory_order_release);
+    NotifyResponseReady();
+}
+
 void TinyUsbCdcLocalControl::LockOutput() {
+    // Take the interface first: a driver read or flush can itself emit a log.
+    interface_mutex_.lock();
     LockLogOutput();
     FlushOutput(1000U);
 }
 
 bool TinyUsbCdcLocalControl::WriteAll(const void* data, size_t size) {
+    std::lock_guard lock(interface_mutex_);
     const auto* bytes = static_cast<const uint8_t*>(data);
     while (size > 0U) {
+        if (!interface_available_.load(std::memory_order_acquire)) {
+            return false;
+        }
         const size_t queued = tinyusb_cdcacm_write_queue(interface_, bytes, size);
         if (queued > 0U) {
             bytes += queued;
@@ -109,10 +127,16 @@ bool TinyUsbCdcLocalControl::WriteAll(const void* data, size_t size) {
 }
 
 void TinyUsbCdcLocalControl::FlushOutput(uint32_t timeout_ms) {
-    (void)tinyusb_cdcacm_write_flush(interface_, pdMS_TO_TICKS(timeout_ms));
+    std::lock_guard lock(interface_mutex_);
+    if (interface_available_.load(std::memory_order_acquire)) {
+        (void)tinyusb_cdcacm_write_flush(interface_, pdMS_TO_TICKS(timeout_ms));
+    }
 }
 
-void TinyUsbCdcLocalControl::UnlockOutput() { UnlockLogOutput(); }
+void TinyUsbCdcLocalControl::UnlockOutput() {
+    UnlockLogOutput();
+    interface_mutex_.unlock();
+}
 
 void TinyUsbCdcLocalControl::TaskEntry(void* context) { static_cast<TinyUsbCdcLocalControl*>(context)->Run(); }
 
@@ -131,7 +155,18 @@ void TinyUsbCdcLocalControl::Run() {
         size_t received = 0U;
         do {
             received = 0U;
-            const esp_err_t status = tinyusb_cdcacm_read(interface_, io_workspace_, kReadCapacity, &received);
+            esp_err_t status;
+            {
+                std::lock_guard lock(interface_mutex_);
+                if (!interface_available_.load(std::memory_order_acquire)) {
+                    break;
+                }
+                if (reset_input_) {
+                    line_framer_.Bind(command_, kCommandCapacity);
+                    reset_input_ = false;
+                }
+                status = tinyusb_cdcacm_read(interface_, io_workspace_, kReadCapacity, &received);
+            }
             if (status != ESP_OK) {
                 ESP_LOGW(kTag, "TinyUSB CDC read failed: %s", esp_err_to_name(status));
                 break;

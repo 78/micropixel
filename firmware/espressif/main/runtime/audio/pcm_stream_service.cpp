@@ -99,9 +99,13 @@ ServiceResult<micropixel_audio_pcm_stream_open_response_t> PcmStreamService::Ope
     if (next_handle_ == 0U) {
         next_handle_ = 1U;
     }
+    selected->output_failed.store(false, std::memory_order_relaxed);
     selected->open = true;
-    auto device_stream =
-        audio_.StartPcm(device::PcmSource{ReadPcm, selected}, kCompletionToken, request.volume_per_mille);
+    const device::PcmSource source{.read = ReadPcm, .context = selected, .output_failed = [](void* context) {
+                                       static_cast<Stream*>(context)->output_failed.store(true,
+                                                                                          std::memory_order_release);
+                                   }};
+    auto device_stream = audio_.StartPcm(source, kCompletionToken, request.volume_per_mille);
     if (!device_stream) {
         const int32_t status = device_stream.error().status;
         selected->open = false;
@@ -144,6 +148,10 @@ ServiceResult<micropixel_audio_pcm_stream_write_response_t> PcmStreamService::Wr
     if (static_cast<uint64_t>(request.frame_count) * stream->channels * sizeof(int16_t) != payload_bytes) {
         (void)xSemaphoreGive(mutex_);
         return FailService<Response>(MICROPIXEL_STATUS_INVALID_ARGUMENT);
+    }
+    if (stream->output_failed.load(std::memory_order_acquire)) {
+        (void)xSemaphoreGive(mutex_);
+        return FailService<Response>(MICROPIXEL_STATUS_INTERNAL);
     }
     const uint32_t read = stream->read_position.load(std::memory_order_acquire);
     const uint32_t write = stream->write_position.load(std::memory_order_relaxed);
