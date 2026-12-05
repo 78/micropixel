@@ -595,6 +595,9 @@ bool RemoteControlAgent::Start(bool enabled) {
     SetConnectionState(host_ui::RemoteControlConnectionState::kDisabled, "Remote Control agent is not built");
     return false;
 #else
+    if (stop_pending_ && !FinishStop(0U)) {
+        return false;
+    }
     if (task_ != nullptr || command_queue_ == nullptr || stopped_semaphore_ == nullptr || cold_state_ == nullptr) {
         return task_ != nullptr;
     }
@@ -650,21 +653,36 @@ void RemoteControlAgent::Stop(TickType_t timeout) {
         ReleaseTaskContext();
         return;
     }
-    if (!QueueCommand(Command{.type = CommandType::kShutdown})) {
-        ESP_LOGW(kTag, "shutdown command queue is full; discarding pending UI commands");
-        (void)xQueueReset(command_queue_);
-        (void)QueueCommand(Command{.type = CommandType::kShutdown});
+    if (!stop_pending_) {
+        const Command shutdown{.type = CommandType::kShutdown};
+        if (!QueueCommand(shutdown)) {
+            ESP_LOGW(kTag, "shutdown command queue is full; discarding pending UI commands");
+            (void)xQueueReset(command_queue_);
+            while (!QueueCommand(shutdown)) {
+                if (timeout != portMAX_DELAY) {
+                    ESP_LOGW(kTag, "could not queue the shutdown request");
+                    return;
+                }
+                vTaskDelay(1U);
+            }
+        }
+        stop_pending_ = true;
     }
+    if (!FinishStop(timeout)) {
+        ESP_LOGW(kTag, "Remote Control shutdown is still in progress");
+    }
+}
+
+bool RemoteControlAgent::FinishStop(TickType_t timeout) {
     while (xSemaphoreTake(stopped_semaphore_, timeout) != pdTRUE) {
         if (timeout != portMAX_DELAY) {
-            // A terminal transition can proceed. Leave the transport and its
-            // context with the worker until it acknowledges shutdown.
-            ESP_LOGW(kTag, "Remote Control shutdown is still in progress");
-            return;
+            return false;
         }
     }
     task_ = nullptr;
+    stop_pending_ = false;
     ReleaseTaskContext();
+    return true;
 }
 
 bool RemoteControlAgent::SetEnabled(bool enabled) {

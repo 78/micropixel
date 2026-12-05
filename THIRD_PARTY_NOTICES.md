@@ -17,6 +17,12 @@ Unless otherwise noted, project-authored source code, documentation, and assets 
 After submodule initialization, the applicable license, third-party attributions, and component-specific license
 files are present in that directory.
 
+## esp-http3
+
+The Candis build patches its private build copy of the Apache-2.0 licensed esp-http3 1.6.2 client.
+The client owner reconnects and releases the connection mutex before joining the event loop.
+[Upstream client](https://github.com/78/esp-http3) · [Candis patch](firmware/espressif/main/platform/boards/candis/http3_handshake.patch).
+
 ## ESP-IoT-Solution
 
 `firmware/espressif/components/esp-iot-solution/` is a Git submodule of the MicroPixel fork of Espressif's
@@ -24,7 +30,7 @@ esp-iot-solution; the build only uses its `esp_lvgl_adapter` component through `
 
 - fork: <https://github.com/78/esp-iot-solution>;
 - branch: `codex/lvgl-monotonic-tick`;
-- pinned commit: `bdff5cab67300f7fe705ed47af2c4c0ace840a2c`;
+- pinned commit: `4765b3d52ded56f40cdeb058377c9b012287046d`;
 - upstream: <https://github.com/espressif/esp-iot-solution>;
 - copyright: Espressif Systems (Shanghai) CO LTD;
 - license: Apache-2.0.

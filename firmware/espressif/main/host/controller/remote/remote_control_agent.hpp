@@ -124,6 +124,7 @@ class RemoteControlAgent final {
     [[nodiscard]] uint32_t WaitForWork(TickType_t timeout);
     [[nodiscard]] bool AllocateTaskContext();
     void ReleaseTaskContext();
+    [[nodiscard]] bool FinishStop(TickType_t timeout);
     [[nodiscard]] bool QueueCommand(const Command& command);
     void SetConnectionState(host_ui::RemoteControlConnectionState state, const char* message);
     void SetIdentityInSnapshot(const Identity& identity);
@@ -221,6 +222,8 @@ class RemoteControlAgent final {
     protocol::Uuid device_boot_id_{};
     protocol::Uuid control_session_id_{};
     uint64_t event_sequence_{};
+    // Start and Stop run on the Host supervisor. The worker owns shutdown_requested_.
+    bool stop_pending_{};
     bool shutdown_requested_{};
     bool pairing_requested_{};
     bool pairing_cancel_requested_{};
