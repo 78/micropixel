@@ -1,0 +1,9 @@
+version: 1.0.1
+description: Lcd driver for 3.2 inch display NV3031B, vendored from the Seeed Wio Tracker L2 DVT BSP (wio_tracker_l2_dvt-dev-all/components/esp_lcd_nv3031b). The swap_xy panel op is a stub in this copy; boards rotate through esp_lv_adapter instead.
+targets:
+- esp32s3
+dependencies:
+  cmake_utilities:
+    version: 0.*
+  idf:
+    version: '>=5.3'

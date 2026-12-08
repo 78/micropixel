@@ -55,6 +55,14 @@ dependencies:
     override_path: "../patched_components/esp_lcd_touch_spd2010"
     rules:
       - if: "target == esp32s3"
+  # Wio Tracker L2 panel driver. Vendored from the Seeed DVT BSP because the
+  # registry has no NV3031B component; the swap_xy panel op is a stub in this
+  # copy, so the board rotates through esp_lv_adapter instead.
+  espressif/esp_lcd_nv3031b:
+    version: "1.0.1"
+    override_path: "../patched_components/esp_lcd_nv3031b"
+    rules:
+      - if: "target == esp32s3"
   espressif/icm42670:
     version: "^2.0.2"
     rules:
