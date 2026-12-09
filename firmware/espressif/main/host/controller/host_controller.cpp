@@ -982,7 +982,8 @@ bool RunWifiSettings(host_ui::SystemShell& shell, device::Wifi& wifi, device::Ce
 // one get the same answer.
 // RunPowerMenuLoop: named apart from the member that applies its result.
 [[nodiscard]] std::optional<host_ui::PowerMenuChoice> RunPowerMenuLoop(
-    host_ui::SystemShell& shell, AppController* controller, remote_control::RemoteControlAgent& remote_control) {
+    host_ui::SystemShell& shell, AppController* controller, remote_control::RemoteControlAgent& remote_control,
+    RemoteCommandPump* command_pump = nullptr) {
     if (FirmwareUpdateInProgress(remote_control.Snapshot().firmware_update_state)) {
         ESP_LOGW(kTag, "power menu ignored while firmware update is in progress");
         return std::nullopt;
@@ -1008,7 +1009,14 @@ bool RunWifiSettings(host_ui::SystemShell& shell, device::Wifi& wifi, device::Ce
     }
     std::optional<host_ui::PowerMenuChoice> choice;
     for (;;) {
-        const auto action = shell.PollAction(portMAX_DELAY);
+        // The menu is modal: Remote Control keeps being served behind it, and neither a
+        // power transition nor an update may unwind it. An active input sequence also
+        // needs the periodic timeout, or its next step waits for a key press that the
+        // menu keeps from arriving. A caller without a pump keeps its previous behaviour.
+        const auto action = shell.PollAction(RemoteAwareTimeout(portMAX_DELAY, command_pump));
+        if (command_pump != nullptr) {
+            (void)command_pump->Process(true);
+        }
         if (!action.has_value()) {
             continue;
         }
@@ -3735,8 +3743,18 @@ class ActiveHost final {
     // is suspended for the time the menu is up; behind the Hall a suspended App stays as
     // it is.
     void RunPowerMenu() {
-        const auto choice =
-            RunPowerMenuLoop(shell_, state_ == State::kForeground ? &app_controller_ : nullptr, remote_control_);
+        // Only what a modal loop needs: the menu keeps serving Remote Control, and an
+        // active input sequence must not wait for a key press the menu keeps from arriving.
+        RemoteCommandPump command_pump{
+            .poll = [](void* context) { return static_cast<ActiveHost*>(context)->ProcessRemoteCommandsInSystemUi(); },
+            .poll_modal =
+                [](void* context) { return static_cast<ActiveHost*>(context)->ProcessRemoteCommandsInSystemUi(true); },
+            .requires_periodic_poll =
+                [](void* context) { return static_cast<ActiveHost*>(context)->RemoteInputSequence().active; },
+            .context = this,
+        };
+        const auto choice = RunPowerMenuLoop(shell_, state_ == State::kForeground ? &app_controller_ : nullptr,
+                                             remote_control_, &command_pump);
         if (!choice.has_value()) {
             return;
         }
