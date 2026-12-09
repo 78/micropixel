@@ -71,6 +71,11 @@ void TinyUsbCdcLocalControl::Bind(device::LocalControlCommandSink command_sink,
     command_context_.store(context, std::memory_order_release);
     response_source_.store(response_source, std::memory_order_release);
     command_sink_.store(command_sink, std::memory_order_release);
+    // The worker reads only after a notification, and the USB stack reports new data only
+    // from the moment Start() installed its callback. A request that arrived earlier is
+    // still in the RX buffer with nothing to wake it, so it is woken here: this is the
+    // point where the commands it holds have somewhere to go.
+    NotifyResponseReady();
 }
 
 void TinyUsbCdcLocalControl::Unbind(void* context) {

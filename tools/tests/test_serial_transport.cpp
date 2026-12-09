@@ -1,13 +1,19 @@
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
+#include <thread>
 
 #include "platform/boards/esp-mosaico/usb_cdc_early_log_buffer.hpp"
 #include "platform/boards/esp-mosaico/usb_download_reset_detector.hpp"
 #include "platform/transports/ascii_line_framer.hpp"
+#include "platform/transports/tinyusb_cdc_local_control.hpp"
+#include "tinyusb_cdc_acm.h"
 
 namespace {
 
@@ -135,6 +141,66 @@ void TestUsbCdcEarlyLogBuffer() {
     Require(Contents(buffer).empty(), "released buffer should ignore later appends");
 }
 
+struct CommandCapture final {
+    std::mutex mutex;
+    std::string last;
+    uint32_t count{};
+    bool responded{};
+};
+
+void CaptureCommand(void* context, const char* command) {
+    auto& capture = *static_cast<CommandCapture*>(context);
+    std::lock_guard lock(capture.mutex);
+    capture.last = command;
+    ++capture.count;
+}
+
+bool CaptureResponse(void* context, char* response, size_t capacity) {
+    auto& capture = *static_cast<CommandCapture*>(context);
+    std::lock_guard lock(capture.mutex);
+    if (capture.responded) {
+        return false;
+    }
+    capture.responded = true;
+    std::snprintf(response, capacity, "OK");
+    return true;
+}
+
+// Cold boot: USB enumerates before the Host binds a command sink, so a request that
+// arrived in that window is still in the RX buffer when the sink appears. The worker
+// reads only after a notification and the driver reports only new data, so binding has
+// to wake it or a client that sent one command and waits times out.
+void TestBufferedRequestIsServedWhenTheSinkIsBound() {
+    MicropixelTestCdcReset();
+    MicropixelTestCdcSeedRx("MPX1 1 STATUS\n");
+
+    micropixel::platform::transports::TinyUsbCdcLocalControl transport;
+    Require(transport.Start() == ESP_OK, "the transport must start on an initialized interface");
+    // No RX event follows: the packet arrived before Start() installed its callback.
+
+    CommandCapture capture;
+    transport.Bind(CaptureCommand, CaptureResponse, &capture);
+
+    // The worker drains on its own thread and queues the response behind the command, so
+    // wait for the response rather than for the command alone.
+    std::string queued;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        queued += MicropixelTestCdcTakeTx();
+        if (queued.find("OK") != std::string::npos) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    {
+        std::lock_guard lock(capture.mutex);
+        Require(capture.count == 1U, "the request buffered before binding must reach the sink once");
+        Require(capture.last == "MPX1 1 STATUS", "the buffered request must arrive complete");
+    }
+    Require(queued.find("OK") != std::string::npos,
+            "the response of a request buffered before binding must be written back");
+}
+
 }  // namespace
 
 int main() {
@@ -145,5 +211,6 @@ int main() {
     SequentialEsptoolSignatureResets();
     StaleOrCancelledSignaturesDoNotReset();
     TestUsbCdcEarlyLogBuffer();
+    TestBufferedRequestIsServedWhenTheSinkIsBound();
     return 0;
 }

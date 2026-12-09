@@ -334,7 +334,9 @@ build_and_run guest_ui \
     -I "$workspace_root/guest"
 
 build_and_run serial_transport \
-    "$workspace_root/tools/tests/test_serial_transport.cpp"
+    -iquote "$workspace_root/tools/tests/tinyusb_stubs" \
+    "$workspace_root/tools/tests/test_serial_transport.cpp" \
+    "$workspace_root/firmware/espressif/main/platform/transports/tinyusb_cdc_local_control.cpp"
 
 build_and_run control_curves \
     "$workspace_root/tools/tests/test_control_curves.cpp"
