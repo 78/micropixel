@@ -171,6 +171,9 @@ class SerialPortInfo:
     device: str
     product: str
     location: str
+    # Both S31 boards publish their factory MAC as the USB serial number, and so does the
+    # loader they hand over to; that is what ties an application port to its download port.
+    serial_number: str = ""
 
 
 def _optional_env_name(raw: Mapping[str, Any], key: str) -> str | None:
@@ -632,6 +635,7 @@ def serial_port_infos() -> list[SerialPortInfo]:
                 device=port.device,
                 product=port.product or "",
                 location=port.location or "",
+                serial_number=port.serial_number or "",
             )
             for port in list_ports.comports()
         ]
@@ -869,6 +873,53 @@ def _wait_for_rom_port(
     )
 
 
+def _factory_mac(serial_number: str) -> str | None:
+    """A factory MAC as 12 upper-case hex digits, or None when the string is not one."""
+    compact = serial_number.strip().replace(":", "").replace("-", "")
+    return compact.upper() if re.fullmatch(r"[0-9A-Fa-f]{12}", compact) else None
+
+
+def _verify_rom_identity(
+    profile: Profile,
+    rom_port: str,
+    location: str,
+    application_mac: str | None,
+    ports: Sequence[SerialPortInfo],
+) -> None:
+    """Refuse to write when the download port is not provably the selected board.
+
+    Candis and ESP-Mosaico are the same chip and present the same ROM USB product, so a
+    handover that fails leaves another board as the only new download port. The image
+    checks cannot see that: they describe the image, not the chip it is written to.
+
+    Only the enumeration is consulted. The ESP32-S31 loader publishes the factory MAC of
+    its chip as the USB serial number, the value the application publishes too, so the two
+    ports can be compared without a loader session. Opening the download port for that is
+    not an option: a loader session that ends leaves the chip in a state where it returns
+    to the application, and the write that follows finds no download port.
+    """
+    rom_info = _serial_port_info(rom_port, ports)
+    rom_mac = _factory_mac(rom_info.serial_number) if rom_info is not None else None
+    if application_mac and rom_mac:
+        if rom_mac != application_mac:
+            raise FirmwareToolError(
+                f"{rom_port} is not the {profile.name} board that was selected: its download device "
+                f"reports MAC {rom_mac}, the application reported {application_mac}. Another board took "
+                "the download port; pass --port for the intended one"
+            )
+        return
+    if location:
+        # The selected application and this download port sit on the same physical port.
+        print(f"==> {rom_port} follows the selected board at USB location {location} (no MAC to compare)",
+              flush=True)
+        return
+    missing = "the application published no MAC" if not application_mac else "the download device published no MAC"
+    raise FirmwareToolError(
+        f"cannot verify that {rom_port} belongs to the {profile.name} board that was selected: {missing}. "
+        "pass --port once the intended board is in download mode"
+    )
+
+
 def resolve_flash_port(
     profile: Profile,
     requested: str | None,
@@ -888,9 +939,11 @@ def resolve_flash_port(
     existing_rom_ports = frozenset(
         p.device for p in ports if _claims(profile.rom_usb_products, p.product.casefold())
     )
+    application_mac = _factory_mac(info.serial_number)
     print(f"==> Requesting USB automatic download on {port}", flush=True)
     _request_usb_auto_download(port)
     rom_port = _wait_for_rom_port(profile, info.device, info.location, existing_rom_ports=existing_rom_ports)
+    _verify_rom_identity(profile, rom_port, info.location, application_mac, serial_port_infos())
     print(f"==> ROM port ready: {rom_port}", flush=True)
     return rom_port
 
