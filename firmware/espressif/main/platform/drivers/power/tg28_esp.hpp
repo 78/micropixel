@@ -318,8 +318,8 @@ enum Tg28EspDomain : uint32_t {
     // Every domain but the output switches. Whether each one may be written is
     // still the caller's decision: the power key domain holds the power-off policy.
     kAllDomainsExceptOutputs = kPowerControlDomain | kChargerDomain | kGaugeDomain | kWatchdogDomain | kPowerKeyDomain |
-        kSleepDomain | kFastPowerOnDomain | kAdcDomain | kInterruptDomain | kBatteryTemperatureDomain |
-        kDcdcControlDomain,
+                               kSleepDomain | kFastPowerOnDomain | kAdcDomain | kInterruptDomain |
+                               kBatteryTemperatureDomain | kDcdcControlDomain,
 };
 
 // The power-on configuration of TG28-ESP, register by register, from the Reset
