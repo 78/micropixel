@@ -185,11 +185,15 @@ build_and_run i2c_executor \
     "$workspace_root/tools/tests/test_i2c_executor.cpp" \
     "$workspace_root/firmware/espressif/main/platform/buses/i2c_executor.cpp"
 
+# Covers the removable-device subscriptions through a Guest handle as well, so the
+# sensor service is part of this target.
 build_and_run polled_vector_sensor \
     -iquote "$workspace_root/tools/tests/sensor_stubs" \
     "$workspace_root/tools/tests/test_polled_vector_sensor.cpp" \
     "$workspace_root/firmware/espressif/main/platform/sensors/polled_vector_sensor_peripheral.cpp" \
-    "$workspace_root/firmware/espressif/main/platform/sensors/polled_inertial_sensor_peripheral.cpp"
+    "$workspace_root/firmware/espressif/main/platform/sensors/polled_inertial_sensor_peripheral.cpp" \
+    "$workspace_root/firmware/espressif/main/runtime/services/sensor_service.cpp" \
+    "$workspace_root/firmware/espressif/main/device/device_services.cpp"
 
 build_and_run board_gpio \
     -pthread \

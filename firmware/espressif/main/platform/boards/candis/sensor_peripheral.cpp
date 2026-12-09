@@ -50,12 +50,18 @@ esp_err_t SensorPeripheral::Initialize(i2c_master_bus_handle_t bus, buses::I2cEx
     // creates them for drivers that are available when it is prepared. So it is prepared
     // the first time the chip answers, not at boot, when a Dock may be absent; from then
     // on the timers survive a Dock being pulled and the chip re-adopted.
-    if (!peripheral_ready_ && request.status == ESP_OK) {
-        const esp_err_t prepared = peripheral_.Initialize(executor);
-        if (prepared != ESP_OK && prepared != ESP_ERR_INVALID_STATE) {
-            ESP_RETURN_ON_ERROR(prepared, kTag, "prepare sensor channels");
+    if (request.status == ESP_OK) {
+        if (!peripheral_ready_) {
+            const esp_err_t prepared = peripheral_.Initialize(executor);
+            if (prepared != ESP_OK && prepared != ESP_ERR_INVALID_STATE) {
+                ESP_RETURN_ON_ERROR(prepared, kTag, "prepare sensor channels");
+            }
+            peripheral_ready_ = true;
+        } else {
+            // A Dock that came back: the chip is configured from scratch, so the channels an
+            // App left open are started again at the interval they were started at.
+            resumable_.Resume();
         }
-        peripheral_ready_ = true;
     }
     return request.status;
 }
@@ -64,10 +70,10 @@ void SensorPeripheral::Release() {
     if (executor_ == nullptr) {
         return;
     }
-    // Both channels stop first: their sampling jobs borrow the device that is about to
-    // be forgotten, and the bus owner forgets it after them.
-    Stop(kAcceleration);
-    Stop(kAngularVelocity);
+    // Both channels stop first: their sampling jobs borrow the device that is about to be
+    // forgotten, and the bus owner forgets it after them. What stays is the subscriptions:
+    // the App's handles outlive the Dock, and a Dock that is mated again resumes them.
+    resumable_.Detach();
     if (!inertial_.available()) {
         return;
     }
@@ -87,17 +93,17 @@ void SensorPeripheral::Release() {
 }
 
 int32_t SensorPeripheral::GetInfo(device::PeripheralChannelId channel, micropixel_sensor_info_t& info_out) const {
-    return peripheral_.GetInfo(channel, info_out);
+    return resumable_.GetInfo(channel, info_out);
 }
 
 int32_t SensorPeripheral::Start(device::PeripheralChannelId channel, uint32_t interval_us) {
-    return peripheral_.Start(channel, interval_us);
+    return resumable_.Start(channel, interval_us);
 }
 
 int32_t SensorPeripheral::Read(device::PeripheralChannelId channel, device::SensorValues& values_out) {
-    return peripheral_.Read(channel, values_out);
+    return resumable_.Read(channel, values_out);
 }
 
-void SensorPeripheral::Stop(device::PeripheralChannelId channel) { peripheral_.Stop(channel); }
+void SensorPeripheral::Stop(device::PeripheralChannelId channel) { resumable_.Stop(channel); }
 
 }  // namespace micropixel::platform::candis

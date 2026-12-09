@@ -7,6 +7,7 @@
 #include "driver/i2c_master.h"
 #include "esp_err.h"
 #include "platform/boards/candis/board_config.hpp"
+#include "platform/boards/candis/resumable_sensor_peripheral.hpp"
 #include "platform/buses/i2c_executor.hpp"
 #include "platform/drivers/sensors/bmi270.hpp"
 #include "platform/sensors/polled_vector_sensor_peripheral.hpp"
@@ -26,10 +27,12 @@ class SensorPeripheral final : public device::SensorPeripheral {
     // Runs on the caller; the device setup itself runs on the I2C executor. Called again
     // after the Dock was mated: the chip lost its power with it and is initialized and
     // configured from scratch. The polled channels are prepared the first time the chip
-    // answers, so a Dock that is mated after boot still gets its sampling timers.
+    // answers, so a Dock that is mated after boot still gets its sampling timers; a later
+    // call starts again the channels that were sampling when the Dock was pulled.
     [[nodiscard]] esp_err_t Initialize(i2c_master_bus_handle_t bus, buses::I2cExecutor& executor);
     // Stops both channels and forgets the chip, so that a Dock that is pulled off does
-    // not leave queued reads against a device that is no longer powered.
+    // not leave queued reads against a device that is no longer powered. The channels an
+    // App keeps open stay subscribed and sample again once a Dock is mated back.
     void Release();
 
     [[nodiscard]] bool acceleration_available() const { return acceleration_.available(); }
@@ -49,8 +52,12 @@ class SensorPeripheral final : public device::SensorPeripheral {
         {kAcceleration, MICROPIXEL_SENSOR_ACCELERATION, acceleration_, "candis_accel"},
         {kAngularVelocity, MICROPIXEL_SENSOR_ANGULAR_VELOCITY, angular_velocity_, "candis_gyro"},
     }};
+    std::array<ResumableSensorPeripheral::Subscription, 2U> subscriptions_{{{kAcceleration}, {kAngularVelocity}}};
     sensors::PolledVectorSensorPeripheral peripheral_{channels_, "candis_sensors",
                                                       MICROPIXEL_SENSOR_PLACEMENT_EXTERNAL};
+    // Over peripheral_: the App's handles outlive the Dock, so what they left sampling is
+    // started again when a Dock is mated back.
+    ResumableSensorPeripheral resumable_{peripheral_, subscriptions_};
     // Set once the polled channels are prepared; a later Initialize() only re-adopts the chip.
     bool peripheral_ready_{};
 };
