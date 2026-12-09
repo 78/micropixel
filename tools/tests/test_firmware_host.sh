@@ -427,9 +427,10 @@ build_and_run power_policy \
 build_and_run rx8130_codec \
     "$workspace_root/tools/tests/test_rx8130_codec.cpp"
 
-# Reviewed Tab5 hardware fixes: the INA226 must leave power-down, the RX8130
+# Reviewed hardware fixes: the INA226 must leave power-down, the RX8130
 # voltage-loss flag must only be cleared deliberately, and the RTC policy must
-# never write from an untrustworthy clock.
+# never write from an untrustworthy clock. The policy runs for both boards
+# that read the flag: Tab5, and Candis, which reads it after the calendar.
 build_and_run ina226_driver \
     -iquote "$workspace_root/tools/tests/device_stubs" \
     "$workspace_root/tools/tests/test_ina226_driver.cpp" \
@@ -448,6 +449,7 @@ build_and_run rtc_clock_policy \
     "$workspace_root/tools/tests/test_rtc_clock_policy.cpp" \
     "$workspace_root/tools/tests/device_stubs/fake_i2c_bus.cpp" \
     "$workspace_root/firmware/espressif/main/platform/drivers/rtc/rx8130.cpp" \
+    "$workspace_root/firmware/espressif/main/platform/boards/candis/rtc_clock.cpp" \
     "$workspace_root/firmware/espressif/main/platform/boards/m5stack-tab5/rtc_clock.cpp"
 
 build_and_run tg28_esp_driver \

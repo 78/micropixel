@@ -81,8 +81,21 @@ void RtcClock::SyncOnWorker() {
         return;
     }
     if (!restored_) {
+        const bool voltage_loss = rtc_.VoltageLossDetected();
+        if (!rtc_.available()) {
+            // The flag that says whether this calendar survived a supply drop could not be
+            // read: the driver drops the chip on a failed access, so an unavailable chip
+            // means the answer is unknown rather than "no supply drop". Adopting the
+            // calendar now would set the system clock from a value of unknown validity, and
+            // restored_ would keep every later refresh from asking again. Nothing is
+            // restored and nothing is written; the next refresh reads the flag again.
+            ESP_LOGW(kTag,
+                     "the RTC voltage-loss flag could not be read; the calendar stays untrusted until the "
+                     "next refresh");
+            return;
+        }
         restored_ = true;
-        if (rtc_.VoltageLossDetected()) {
+        if (voltage_loss) {
             ESP_LOGW(kTag,
                      "the RTC calendar is untrusted after a supply drop; it is rewritten once the system "
                      "clock is trustworthy");
