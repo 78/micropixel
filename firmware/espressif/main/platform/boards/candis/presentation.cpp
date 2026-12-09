@@ -51,20 +51,24 @@ std::expected<host_ui::ScreenCapture, host_ui::SystemUiError> CandisPresentation
         // owns it; the copy is encoded and released here.
         const size_t stride = static_cast<size_t>(width) * 2U;
         auto* frame = static_cast<uint8_t*>(heap_caps_malloc(stride * height, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (frame == nullptr) {
-            return std::unexpected(host_ui::SystemUiError::kUnavailable);
+        if (frame != nullptr) {
+            std::expected<host_ui::ScreenCapture, host_ui::SystemUiError> result =
+                std::unexpected(host_ui::SystemUiError::kUnavailable);
+            if (guest_graphics_.CaptureDirectSurfaceFront(frame, static_cast<uint32_t>(stride), width, height)) {
+                result = lvgl::CaptureScreenJpeg(display, width, height,
+                                                 {.pixels = frame,
+                                                  .stride = static_cast<uint32_t>(stride),
+                                                  .format = lvgl::DisplayCapturePixelFormat::kRgb565,
+                                                  .ready = &kReady});
+            }
+            heap_caps_free(frame);
+            if (result.has_value()) {
+                return result;
+            }
         }
-        std::expected<host_ui::ScreenCapture, host_ui::SystemUiError> result =
-            std::unexpected(host_ui::SystemUiError::kUnavailable);
-        if (guest_graphics_.CaptureDirectSurfaceFront(frame, static_cast<uint32_t>(stride), width, height)) {
-            result = lvgl::CaptureScreenJpeg(display, width, height,
-                                             {.pixels = frame,
-                                              .stride = static_cast<uint32_t>(stride),
-                                              .format = lvgl::DisplayCapturePixelFormat::kRgb565,
-                                              .ready = &kReady});
-        }
-        heap_caps_free(frame);
-        return result;
+        // LVGL owns the panel whenever a system layer is shown over the App: the power
+        // menu, the status layer, an action sheet. The presenter has no front to copy then,
+        // and what the panel shows, the App's last frame under that layer, is in its shadow.
     }
     CanonicalCapture capture{.display = display, .width = width, .height = height};
     if (!pipeline_.CaptureCanonical(EncodeCanonical, &capture)) {
