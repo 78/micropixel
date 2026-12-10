@@ -10,15 +10,18 @@ from plan_hosts import MATRIX
 from firmware_artifacts import PROFILES, ROOT
 
 BOARD_ROOT = 'firmware/espressif/main/platform/boards/'
-BOARDS = {entry['profile']: entry['profile'] for entry in MATRIX}
+# Candis has PR compile coverage but no published release artifact.
+PR_ONLY = [dict(profile='candis', chip='esp32s31', wrapper='s31.sh build-host candis')]
+HOSTS = MATRIX + PR_ONLY
+BOARDS = {entry['profile']: entry['profile'] for entry in HOSTS}
 BOARDS['esp32-s3-box-3'] = BOARDS.pop('esp-box-3')
-S3 = {entry['profile'] for entry in MATRIX if entry['chip'] == 'esp32s3'}
-WRAPPERS = {'tools/p4.sh': {'metalio-claw4'}, 'tools/s31.sh': {'esp-mosaico'}, 'tools/s3.sh': S3}
+S3 = {entry['profile'] for entry in HOSTS if entry['chip'] == 'esp32s3'}
+WRAPPERS = {'tools/p4.sh': {'metalio-claw4'}, 'tools/s31.sh': {'esp-mosaico', 'candis'}, 'tools/s3.sh': S3}
 
 
 def select(paths):
     hosts = set()
-    all_hosts = {entry['profile'] for entry in MATRIX}
+    all_hosts = {entry['profile'] for entry in HOSTS}
     for path in paths:
         if path.endswith('.md') or path.startswith(('docs/', 'tools/tests/')):
             continue
@@ -42,7 +45,7 @@ def select(paths):
                       'tools/ci/plan_hosts.py', 'tools/ci/plan_pr_builds.py',
                       '.gitmodules', '.github/workflows/pr-build.yml') or path.startswith('tools/fonts/'):
             hosts.update(all_hosts)
-    return [entry for entry in MATRIX if entry['profile'] in hosts]
+    return [entry for entry in HOSTS if entry['profile'] in hosts]
 
 
 def main():

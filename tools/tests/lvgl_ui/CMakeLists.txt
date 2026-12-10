@@ -26,6 +26,7 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/host_strings.hp
 add_executable(system_menu_test ../test_system_menu.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/generated/host_strings.hpp"
     "${workspace_root}/firmware/espressif/main/host/ui/lvgl/square_common/system_menu_ui.cpp"
+    "${workspace_root}/firmware/espressif/main/host/ui/lvgl/square_common/power_menu_ui.cpp"
     "${workspace_root}/firmware/espressif/main/host/ui/lvgl/square_common/hall_card_ui.cpp"
     "${workspace_root}/firmware/espressif/main/host/ui/lvgl/square_common/launch_screen_ui.cpp"
     "${workspace_root}/firmware/espressif/main/host/ui/lvgl/square_common/hall_cover_mask.cpp")

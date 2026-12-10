@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -11,11 +12,13 @@
 
 #include "device/contracts/board_info.hpp"
 #include "device/contracts/input.hpp"
+#include "device/contracts/power.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "host/controller/control_dispatcher.hpp"
+#include "host/controller/remote/firmware_update_policy.hpp"
 #include "host/controller/remote/remote_control_protocol.hpp"
 #include "host/controller/remote/remote_identity_store.hpp"
 #include "host/controller/remote/runtime_snapshot_policy.hpp"
@@ -46,12 +49,16 @@ class RemoteControlAgent final {
     ~RemoteControlAgent();
 
     [[nodiscard]] bool Start(bool enabled);
+    [[nodiscard]] std::expected<void, device::PowerError> EnterLowPower(device::Power& power);
     void Stop();
     void Stop(TickType_t timeout);
     [[nodiscard]] bool SetEnabled(bool enabled);
     [[nodiscard]] bool RequestPairingCode();
     [[nodiscard]] bool CancelPairingCode();
     [[nodiscard]] bool RequestFirmwareUpdate();
+    [[nodiscard]] std::unique_lock<std::mutex> TryReserveFirmwareOperation() {
+        return firmware_operations_.TryReserve();
+    }
     [[nodiscard]] host_ui::RemoteControlModel Snapshot() const;
     void CopySnapshot(host_ui::RemoteControlModel& destination) const;
     void CopyFirmwareReleaseNotes(std::span<char> destination, uint32_t revision) const;
@@ -121,6 +128,7 @@ class RemoteControlAgent final {
     [[nodiscard]] uint32_t WaitForWork(TickType_t timeout);
     [[nodiscard]] bool AllocateTaskContext();
     void ReleaseTaskContext();
+    [[nodiscard]] bool FinishStop(TickType_t timeout);
     [[nodiscard]] bool QueueCommand(const Command& command);
     void SetConnectionState(host_ui::RemoteControlConnectionState state, const char* message);
     void SetIdentityInSnapshot(const Identity& identity);
@@ -180,7 +188,13 @@ class RemoteControlAgent final {
     host::network::Network& network_;
     const device::BoardInfo& board_info_;
     RemoteIdentityStore identity_store_;
+#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+    std::mutex sleep_mutex_;
+    std::condition_variable sleep_changed_;
+    bool sleep_requested_{};
+#endif
     mutable std::mutex model_mutex_;
+    FirmwareOperationGate firmware_operations_{};
     host_ui::RemoteControlModel model_{};
     mutable std::mutex diagnostics_mutex_;
     ColdState* cold_state_{};
@@ -213,6 +227,8 @@ class RemoteControlAgent final {
     protocol::Uuid device_boot_id_{};
     protocol::Uuid control_session_id_{};
     uint64_t event_sequence_{};
+    // Start and Stop run on the Host supervisor. The worker owns shutdown_requested_.
+    bool stop_pending_{};
     bool shutdown_requested_{};
     bool pairing_requested_{};
     bool pairing_cancel_requested_{};

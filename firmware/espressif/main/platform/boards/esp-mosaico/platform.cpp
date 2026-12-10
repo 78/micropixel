@@ -55,6 +55,9 @@
 namespace micropixel::platform {
 namespace {
 
+// ESP-IDF places the board identity immediately after esp_app_desc in the image.
+constexpr char kImageTarget[] __attribute__((section(".rodata_custom_desc"), aligned(1))) = "MPXBOARD\0esp-mosaico";
+
 namespace board_detail = esp_mosaico::detail;
 
 esp_err_t InitializeDisplay(board_detail::MosaicoBoardState& state) {
@@ -270,7 +273,7 @@ class EspMosaicoBoard final : public Board, public device::Power {
         BoardRegistration& registration = registration_.emplace(device::BoardInfo{
             .board = esp_mosaico::board::Hardware().name,
             .host_chip = "ESP32-S31",
-            .firmware_target = "esp-mosaico",
+            .firmware_target = kImageTarget + sizeof("MPXBOARD"),
             .wifi_coprocessor = "Native ESP32-S31",
             .touch_controller = "CST92xx",
             .display =

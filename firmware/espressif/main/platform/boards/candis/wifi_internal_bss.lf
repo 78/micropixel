@@ -1,0 +1,14 @@
+# The S31 ROM wdev_mac_wakeup reads this state before Candis PSRAM is ready.
+
+[sections:candis_wifi_bss]
+entries:
+    .bss+
+
+[scheme:candis_wifi_bss]
+entries:
+    candis_wifi_bss -> dram0_bss
+
+[mapping:candis_wifi_bss_pp]
+archive: libpp.a
+entries:
+    wdev:wDevMacSleep (candis_wifi_bss)

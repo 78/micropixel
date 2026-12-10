@@ -173,6 +173,13 @@ esp_err_t I2sCodecAudioSink::Configure(i2c_master_bus_handle_t bus, buses::I2cEx
     control_.address = config_.codec_i2c_address;
     control_.port = config_.i2c_port;
     control_.open = true;
+    if (config_.reserve_tx_dma) {
+        const esp_err_t status = PrepareTxChannel();
+        if (status != ESP_OK) {
+            ESP_LOGW(config_.log_tag, "early I2S DMA reservation failed: %s; will retry on playback",
+                     esp_err_to_name(status));
+        }
+    }
     return ESP_OK;
 }
 
@@ -195,8 +202,49 @@ esp_err_t I2sCodecAudioSink::FailInitialization(esp_err_t status) {
     return status;
 }
 
+esp_err_t I2sCodecAudioSink::PrepareTxChannel() {
+    if (tx_ != nullptr) {
+        i2s_chan_info_t info{};
+        const esp_err_t status = i2s_channel_get_info(tx_, &info);
+        if (status != ESP_OK) {
+            return status;
+        }
+        return !info.is_enabled && info.total_dma_buf_size != 0U ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    i2s_chan_config_t channel_config = I2S_CHANNEL_DEFAULT_CONFIG(config_.i2s_port, I2S_ROLE_MASTER);
+    channel_config.dma_desc_num = config_.dma_descriptor_count;
+    channel_config.dma_frame_num = config_.dma_frame_count;
+    channel_config.auto_clear_after_cb = true;
+    i2s_chan_handle_t channel{};
+    esp_err_t status = i2s_new_channel(&channel_config, &channel, nullptr);
+    if (status != ESP_OK) {
+        return status;
+    }
+    i2s_std_config_t standard_config{};
+    standard_config.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(config_.sample_rate);
+    standard_config.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+    standard_config.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+        I2S_DATA_BIT_WIDTH_16BIT, config_.output_channels == 1U ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO);
+    standard_config.gpio_cfg.mclk = config_.master_clock;
+    standard_config.gpio_cfg.bclk = config_.bit_clock;
+    standard_config.gpio_cfg.ws = config_.word_select;
+    standard_config.gpio_cfg.dout = config_.data_out;
+    standard_config.gpio_cfg.din = I2S_GPIO_UNUSED;
+    status = i2s_channel_init_std_mode(channel, &standard_config);
+    if (status != ESP_OK) {
+        if (i2s_del_channel(channel) != ESP_OK) {
+            tx_ = channel;  // Retry cleanup on shutdown.
+        }
+        return status;
+    }
+
+    tx_ = channel;
+    return ESP_OK;
+}
+
 esp_err_t I2sCodecAudioSink::Initialize() {
-    if (control_.executor == nullptr || codec_i2c_ == nullptr || tx_ != nullptr || codec_ != nullptr) {
+    if (control_.executor == nullptr || codec_i2c_ == nullptr || codec_ != nullptr ||
+        (!config_.reserve_tx_dma && tx_ != nullptr)) {
         return ESP_ERR_INVALID_STATE;
     }
     if (ControlOpen(&control_.interface, nullptr, 0) != ESP_CODEC_DEV_OK) {
@@ -214,25 +262,7 @@ esp_err_t I2sCodecAudioSink::Initialize() {
         return FailInitialization(ESP_ERR_NO_MEM);
     }
 
-    i2s_chan_config_t channel_config = I2S_CHANNEL_DEFAULT_CONFIG(config_.i2s_port, I2S_ROLE_MASTER);
-    channel_config.dma_desc_num = config_.dma_descriptor_count;
-    channel_config.dma_frame_num = config_.dma_frame_count;
-    channel_config.auto_clear_after_cb = true;
-    status = i2s_new_channel(&channel_config, &tx_, nullptr);
-    if (status != ESP_OK) {
-        return FailInitialization(status);
-    }
-    i2s_std_config_t standard_config{};
-    standard_config.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(config_.sample_rate);
-    standard_config.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
-    standard_config.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
-        I2S_DATA_BIT_WIDTH_16BIT, config_.output_channels == 1U ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO);
-    standard_config.gpio_cfg.mclk = config_.master_clock;
-    standard_config.gpio_cfg.bclk = config_.bit_clock;
-    standard_config.gpio_cfg.ws = config_.word_select;
-    standard_config.gpio_cfg.dout = config_.data_out;
-    standard_config.gpio_cfg.din = I2S_GPIO_UNUSED;
-    status = i2s_channel_init_std_mode(tx_, &standard_config);
+    status = PrepareTxChannel();
     if (status != ESP_OK) {
         return FailInitialization(status);
     }
@@ -390,12 +420,24 @@ void I2sCodecAudioSink::Shutdown() {
         gpio_if_ = nullptr;
     }
     if (tx_ != nullptr) {
-        if (output_enabled_) {
-            (void)i2s_channel_disable(tx_);
+        // The codec wrapper does not propagate a data-interface disable failure.
+        i2s_chan_info_t info{};
+        const bool have_info = i2s_channel_get_info(tx_, &info) == ESP_OK;
+        if (have_info) {
+            output_enabled_ = info.is_enabled;
+        }
+        if (output_enabled_ && i2s_channel_disable(tx_) == ESP_OK) {
             output_enabled_ = false;
         }
-        (void)i2s_del_channel(tx_);
-        tx_ = nullptr;
+        const bool keep_dma = config_.reserve_tx_dma && have_info && info.total_dma_buf_size != 0U;
+        if (!output_enabled_ && !keep_dma) {
+            const esp_err_t status = i2s_del_channel(tx_);
+            if (status == ESP_OK) {
+                tx_ = nullptr;
+            } else {
+                ESP_LOGW(config_.log_tag, "I2S channel release deferred: %s", esp_err_to_name(status));
+            }
+        }
     }
     if (converted_frames_ != nullptr) {
         heap_caps_free(converted_frames_);

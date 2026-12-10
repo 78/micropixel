@@ -84,7 +84,7 @@ const char* ProtocolErrorMessage(const char* code) {
     if (std::strcmp(code, "host_command_queue_full") == 0) return "The Host command queue is full.";
     if (std::strcmp(code, "artifact_upload_failed") == 0) return "A result artifact could not be uploaded.";
     if (std::strcmp(code, "firmware_target_mismatch") == 0) {
-        return "The firmware image targets a different chip.";
+        return "The firmware image does not match this chip or board.";
     }
     return "The device command failed; inspect error.details for diagnostics.";
 }
@@ -553,7 +553,8 @@ RemoteControlAgent::~RemoteControlAgent() {
     controls_.SetLifecycleSink(nullptr, nullptr);
     controls_.SetCatalogSink(nullptr, nullptr);
     controls_.SetRemoteResultReadySink(nullptr, nullptr);
-    Stop();
+    // Destruction must wait for the worker to stop using this object and its queues.
+    Stop(portMAX_DELAY);
     ReleaseTaskContext();
     ClearPendingResults();
     for (PendingResultBody& cached : recent_command_results_) {
@@ -596,6 +597,9 @@ bool RemoteControlAgent::Start(bool enabled) {
     SetConnectionState(host_ui::RemoteControlConnectionState::kDisabled, "Remote Control agent is not built");
     return false;
 #else
+    if (stop_pending_ && !FinishStop(0U)) {
+        return false;
+    }
     if (task_ != nullptr || command_queue_ == nullptr || stopped_semaphore_ == nullptr || cold_state_ == nullptr) {
         return task_ != nullptr;
     }
@@ -623,6 +627,26 @@ bool RemoteControlAgent::Start(bool enabled) {
 #endif
 }
 
+std::expected<void, device::PowerError> RemoteControlAgent::EnterLowPower(device::Power& power) {
+#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+    if (task_ != nullptr) {
+        {
+            std::lock_guard lock(sleep_mutex_);
+            sleep_requested_ = true;
+        }
+        NotifyTask(kWorkNetwork);
+        const auto result = power.EnterLowPower();
+        {
+            std::lock_guard lock(sleep_mutex_);
+            sleep_requested_ = false;
+        }
+        sleep_changed_.notify_one();
+        return result;
+    }
+#endif
+    return power.EnterLowPower();
+}
+
 void RemoteControlAgent::Stop() { Stop(pdMS_TO_TICKS(kShutdownTimeoutMs)); }
 
 void RemoteControlAgent::Stop(TickType_t timeout) {
@@ -631,18 +655,36 @@ void RemoteControlAgent::Stop(TickType_t timeout) {
         ReleaseTaskContext();
         return;
     }
-    if (!QueueCommand(Command{.type = CommandType::kShutdown})) {
-        ESP_LOGW(kTag, "shutdown command queue is full; discarding pending UI commands");
-        (void)xQueueReset(command_queue_);
-        (void)QueueCommand(Command{.type = CommandType::kShutdown});
+    if (!stop_pending_) {
+        const Command shutdown{.type = CommandType::kShutdown};
+        if (!QueueCommand(shutdown)) {
+            ESP_LOGW(kTag, "shutdown command queue is full; discarding pending UI commands");
+            (void)xQueueReset(command_queue_);
+            while (!QueueCommand(shutdown)) {
+                if (timeout != portMAX_DELAY) {
+                    ESP_LOGW(kTag, "could not queue the shutdown request");
+                    return;
+                }
+                vTaskDelay(1U);
+            }
+        }
+        stop_pending_ = true;
     }
-    if (xSemaphoreTake(stopped_semaphore_, timeout) != pdTRUE) {
-        ESP_LOGE(kTag, "Remote Control task did not stop in time; forcing deletion");
-        notification_task_.store(nullptr, std::memory_order_release);
-        vTaskDelete(task_);
+    if (!FinishStop(timeout)) {
+        ESP_LOGW(kTag, "Remote Control shutdown is still in progress");
+    }
+}
+
+bool RemoteControlAgent::FinishStop(TickType_t timeout) {
+    while (xSemaphoreTake(stopped_semaphore_, timeout) != pdTRUE) {
+        if (timeout != portMAX_DELAY) {
+            return false;
+        }
     }
     task_ = nullptr;
+    stop_pending_ = false;
     ReleaseTaskContext();
+    return true;
 }
 
 bool RemoteControlAgent::SetEnabled(bool enabled) {
@@ -2066,6 +2108,11 @@ bool RemoteControlAgent::ApplyFirmwareUpdate(void* client, const Identity& ident
         return PostCommandResult(client, identity, command_id, ok, result);
     };
 
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    auto operation = TryReserveFirmwareOperation();
+    if (!operation) return finish(false, "power_transition_pending");
+#endif
+
     // Covers both local and remote OTA. Snapshot checks alone race SetEnabled/SetSimSlot.
     if (!network_.TryBeginFirmwareUpdate()) return finish(false, "network_switch_pending");
     struct UpdateReservation final {
@@ -2167,6 +2214,14 @@ bool RemoteControlAgent::ApplyFirmwareUpdate(void* client, const Identity& ident
         heap_caps_free(image);
         return finish(false, "firmware_target_mismatch");
     }
+#if CONFIG_IDF_TARGET_ESP32S31
+    const char* target = board_info_.firmware_target != nullptr ? board_info_.firmware_target : "";
+    if (!MatchesS31FirmwareTarget({image, size}, target)) {
+        ESP_LOGE(kTag, "OTA image does not identify the requested S31 board");
+        heap_caps_free(image);
+        return finish(false, "firmware_target_mismatch");
+    }
+#endif
 
     {
         std::lock_guard<std::mutex> lock(model_mutex_);
@@ -2658,10 +2713,14 @@ void RemoteControlAgent::TaskMain() {
             control_stream.reset();
         }
         client.reset();
+#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+        // The destructor joins the event loop before it closes the UDP socket.
+#else
         if (async_client) {
             async_client->Disconnect();
-            async_client.reset();
         }
+#endif
+        async_client.reset();
         control_line_size_ = 0U;
         control_line_overflow_ = false;
         control_session_id_.fill('\0');
@@ -2829,6 +2888,12 @@ void RemoteControlAgent::TaskMain() {
     };
 
     while (!shutdown_requested_) {
+#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+        {
+            std::unique_lock lock(sleep_mutex_);
+            sleep_changed_.wait(lock, [this] { return !sleep_requested_; });
+        }
+#endif
         Command command{};
         while (xQueueReceive(command_queue_, &command, 0U) == pdTRUE) {
             process_command(command);
