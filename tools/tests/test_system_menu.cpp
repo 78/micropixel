@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "host/ui/lvgl/square_common/system_menu_ui.hpp"
+#include "host/ui/lvgl/square_common/power_menu_ui.hpp"
 #include "host/ui/lvgl/square_common/launch_screen_ui.hpp"
 #include "host/ui/lvgl/square_common/hall_cover_mask.hpp"
 
@@ -132,6 +133,45 @@ void CheckLaunchScreen(lv_obj_t* root, lv_display_t* display, const std::vector<
         lv_obj_clean(root);
     }
 }
+void CheckPowerMenu(lv_display_t* display, ActionSheetPresenter& presenter, const SystemPageLayout& page,
+                    const std::vector<uint32_t>& pixels) {
+    PowerMenuUi menu;
+    auto* layer = lv_display_get_layer_top(display);
+    const unsigned initial = actions;
+    menu.SetFramePresenter(
+        [](void*, lv_display_t* d) {
+            lv_obj_send_event(Button(Find(lv_display_get_layer_top(d), "Restart")), LV_EVENT_SHORT_CLICKED, nullptr);
+            return false;
+        },
+        nullptr);
+    Check(!menu.ShowLocked(presenter, page, layer, Action, nullptr), "failed presentation cancels the power menu");
+    Check(actions == initial && !menu.Shown(), "unpresented restart is ignored and the sheet is removed");
+    menu.SetFramePresenter(nullptr, nullptr);
+    Check(menu.ShowLocked(presenter, page, layer, Action, nullptr), "power menu frame presented");
+    for (const char* name : {"Power off", "Restart", "Transport mode"}) {
+        auto* label = Find(layer, name);
+        Check(label && Button(label) && lv_obj_is_visible(label), "power action has a visible label and hit target");
+        lv_area_t rect{};
+        lv_obj_get_coords(label, &rect);
+        Check(rect.x1 >= 0 && rect.y1 >= 0 && rect.x2 < page.width && rect.y2 < page.height,
+              "power action is on screen in the first frame");
+        const auto first = pixels[rect.y1 * page.width + rect.x1];
+        bool has_ink = false;
+        for (int y = rect.y1; y <= rect.y2; ++y) {
+            for (int x = rect.x1; x <= rect.x2; ++x) {
+                has_ink |= pixels[y * page.width + x] != first;
+            }
+        }
+        Check(has_ink, "power action text has reached the framebuffer before selection");
+    }
+    lv_obj_send_event(Button(Find(layer, "Restart")), LV_EVENT_SHORT_CLICKED, nullptr);
+    Check(last.type == SystemUiActionType::kPowerMenuSelection &&
+              last.value == static_cast<uint32_t>(PowerMenuChoice::kRestart),
+          "visible restart action selects Restart");
+    menu.DismissLocked();
+    Check(!menu.Shown() && !Find(layer, "Restart"), "dismiss removes the power overlay");
+}
+
 void Run(const SystemMenuLayout& layout, const SystemPageLayout& page) {
     auto* display = lv_display_create(layout.width, layout.height);
     std::vector<uint32_t> buffer(layout.width * layout.height);
@@ -243,6 +283,7 @@ void Run(const SystemMenuLayout& layout, const SystemPageLayout& page) {
     lv_obj_send_event(close, LV_EVENT_SHORT_CLICKED, nullptr);
     Check(last.type == SystemUiActionType::kCancelLanguage && actions == submitted + 1, "failed download can close");
     ui.Deactivate();
+    CheckPowerMenu(display, presenter, page, buffer);
     lv_display_delete(display);
 }
 }  // namespace

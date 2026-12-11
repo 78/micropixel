@@ -89,6 +89,10 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
         --target.read_failures;
         return ESP_FAIL;
     }
+    if (target.fail_after_reads != 0 && target.read_count >= target.fail_after_reads) {
+        target.fail_after_reads = 0;
+        return ESP_FAIL;
+    }
     const uint8_t address = write[0];
     if (target.word_registers) {
         if (read_size != 2U) {

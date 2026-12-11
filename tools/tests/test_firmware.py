@@ -1,10 +1,12 @@
 import argparse
+from collections.abc import Iterator
 import contextlib
 # POSIX host only. Several tests below drive tools/*.sh through bash with a POSIX
 # PATH, so this module is deliberately not importable on Windows; making it so would
 # turn those into permanent failures rather than runnable coverage. firmware.py
 # itself is cross-platform - see firmware._acquire_lock for the Windows lock path.
 import fcntl
+import hashlib
 from dataclasses import replace
 import io
 import json
@@ -17,6 +19,31 @@ from unittest import mock
 
 from tools import firmware
 from tools.build_full_firmware_image import flash_size_bytes
+
+
+def write_test_app(directory: Path, rodata: bytes, *, append_digest: bool = True) -> None:
+    elf = b"test ELF"
+    (directory / "micropixel.elf").write_bytes(elf)
+    header = bytearray(288)
+    header[0] = 0xe9
+    header[1] = 1
+    header[23] = int(append_digest)
+    header[28:32] = (256 + len(rodata)).to_bytes(4, "little")
+    header[32:36] = bytes.fromhex("32 54 cd ab")
+    header[176:208] = hashlib.sha256(elf).digest()
+    image = header + rodata
+    checksum = 0xEF
+    for byte in image[32:]:
+        checksum ^= byte
+    image.extend(bytes(15 - len(image) % 16))
+    image.append(checksum)
+    if append_digest:
+        image.extend(hashlib.sha256(image).digest())
+    (directory / "host.bin").write_bytes(image)
+    (directory / "flasher_args.json").write_text(json.dumps({
+        "app": {"offset": "0x30000", "file": "host.bin"},
+        "flash_files": {"0x30000": "host.bin"},
+    }))
 
 
 class FlashSizeBytesTests(unittest.TestCase):
@@ -41,6 +68,21 @@ class FirmwareProfileTest(unittest.TestCase):
     def setUp(self) -> None:
         self.profiles = firmware.load_profiles(environ={})
 
+    @contextlib.contextmanager
+    def handover(
+        self, info: firmware.SerialPortInfo, rom_info: firmware.SerialPortInfo
+    ) -> Iterator[None]:
+        """A finished USB handover: the application was selected, its loader appeared."""
+        with (
+            mock.patch.object(firmware, "_resolve_port", return_value=(info.device, info)),
+            mock.patch.object(
+                firmware, "serial_port_infos", side_effect=[[info], [rom_info]]
+            ),
+            mock.patch.object(firmware, "_request_usb_auto_download"),
+            mock.patch.object(firmware, "_wait_for_rom_port", return_value=rom_info.device),
+        ):
+            yield
+
     def test_expected_board_profiles_are_declared(self) -> None:
         self.assertEqual(
             set(self.profiles),
@@ -51,6 +93,7 @@ class FirmwareProfileTest(unittest.TestCase):
                 "ksdiy-p4c5",
                 "ksdiy-p4c5-landscape",
                 "p4-null",
+                "candis",
                 "esp-mosaico",
                 "s31-null",
                 "s3-null",
@@ -88,6 +131,21 @@ class FirmwareProfileTest(unittest.TestCase):
         )
         self.assertEqual(
             self.profiles["esp-mosaico"].rom_usb_products,
+            ("ESP32-S31",),
+        )
+        self.assertTrue(self.profiles["candis"].flash)
+        self.assertTrue(self.profiles["candis"].monitor)
+        self.assertEqual(self.profiles["candis"].flash_before, "no-reset")
+        candis_defaults = ";".join(
+            str(path) for path in self.profiles["candis"].sdkconfig_defaults
+        )
+        self.assertTrue(candis_defaults.endswith("sdkconfig.candis.defaults"))
+        self.assertEqual(
+            self.profiles["candis"].application_usb_products,
+            ("MicroPixel Candis",),
+        )
+        self.assertEqual(
+            self.profiles["candis"].rom_usb_products,
             ("ESP32-S31",),
         )
         self.assertFalse(self.profiles["p4-null"].monitor)
@@ -316,8 +374,9 @@ lv_mem_size_bytes=1572864
     def test_known_application_cdc_port_does_not_run_destructive_probe(self) -> None:
         profile = self.profiles["esp-mosaico"]
         with tempfile.NamedTemporaryFile() as serial_port:
+            info = firmware.SerialPortInfo(serial_port.name, profile.application_usb_products[0], "usb-1")
             with (
-                mock.patch.object(firmware, "_is_application_port", return_value=True),
+                mock.patch.object(firmware, "serial_port_infos", return_value=[info]),
                 mock.patch.object(firmware, "probe_port") as probe,
             ):
                 selected = firmware.resolve_port(
@@ -335,9 +394,7 @@ lv_mem_size_bytes=1572864
                 location="usb-1",
             )
             with (
-                mock.patch.object(firmware, "_serial_port_info", return_value=info),
-                mock.patch.object(firmware, "_is_application_port", return_value=False),
-                mock.patch.object(firmware, "_is_rom_port", return_value=False),
+                mock.patch.object(firmware, "serial_port_infos", return_value=[info]),
                 mock.patch.object(
                     firmware, "probe_port", return_value=(True, "Chip is ESP32-S3")
                 ),
@@ -359,13 +416,18 @@ lv_mem_size_bytes=1572864
             product="MicroPixel ESP-Mosaico",
             location="usb-1",
         )
-        with mock.patch.object(firmware, "serial_port_infos", return_value=[info]):
+        with (
+            mock.patch.object(firmware, "serial_port_infos", return_value=[info]),
+            mock.patch.object(firmware, "_validate_requested_port"),
+            mock.patch.object(firmware, "probe_port") as probe,
+        ):
             matched = firmware._serial_port_info("/dev/tty.usbmodem1234")
-            is_application = firmware._is_application_port(
-                self.profiles["esp-mosaico"], "/dev/tty.usbmodem1234"
+            selected = firmware.resolve_port(
+                self.profiles["esp-mosaico"], "/dev/tty.usbmodem1234", environ={}
             )
         self.assertEqual(matched, info)
-        self.assertTrue(is_application)
+        self.assertEqual(selected, "/dev/tty.usbmodem1234")
+        probe.assert_not_called()
 
     def test_flash_port_hands_application_cdc_over_to_rom(self) -> None:
         profile = self.profiles["esp-mosaico"]
@@ -375,15 +437,15 @@ lv_mem_size_bytes=1572864
             device=application_port,
             product="MicroPixel ESP-Mosaico",
             location="usb-1",
+            serial_number="02BEEF123456",
+        )
+        # The loader publishes the factory MAC of its chip with colons and in lower case.
+        rom_info = firmware.SerialPortInfo(
+            device=rom_port, product="ESP32-S31", location="usb-1", serial_number="02:be:ef:12:34:56"
         )
         with (
-            mock.patch.object(
-                firmware, "resolve_port", return_value=application_port
-            ) as resolve,
-            mock.patch.object(
-                firmware, "_is_application_port", return_value=True
-            ),
-            mock.patch.object(firmware, "_serial_port_info", return_value=info),
+            mock.patch.object(firmware, "_validate_requested_port"),
+            mock.patch.object(firmware, "serial_port_infos", side_effect=[[info], [info], [rom_info]]),
             mock.patch.object(firmware, "_request_usb_auto_download") as request,
             mock.patch.object(
                 firmware, "_wait_for_rom_port", return_value=rom_port
@@ -391,11 +453,182 @@ lv_mem_size_bytes=1572864
         ):
             selected = firmware.resolve_flash_port(profile, application_port, {})
         self.assertEqual(selected, rom_port)
-        resolve.assert_called_once_with(
-            profile, application_port, {}, probe_before="no-reset"
-        )
         request.assert_called_once_with(application_port)
-        wait.assert_called_once_with(profile, application_port, "usb-1")
+        wait.assert_called_once_with(
+            profile, application_port, "usb-1", application_mac="02BEEF123456", existing_rom_ports=frozenset()
+        )
+
+    def test_flash_handover_refuses_the_download_port_of_another_board(self) -> None:
+        # Candis and ESP-Mosaico are the same chip and present the same ROM USB product,
+        # so a handover that fails can leave the other board as the only new download
+        # port. The image checks describe the image, not the chip it is written to.
+        profile = self.profiles["candis"]
+        info = firmware.SerialPortInfo(
+            device="/dev/application",
+            product="MicroPixel Candis",
+            location="",
+            serial_number="02A1B2C3D4E5",
+        )
+        rom_info = firmware.SerialPortInfo(
+            device="/dev/other-rom", product="ESP32-S31", location="", serial_number="06:91:82:73:64:55"
+        )
+        with self.handover(info, rom_info):
+            with self.assertRaisesRegex(
+                firmware.FirmwareToolError, "not the candis board"
+            ):
+                firmware.resolve_flash_port(profile, None, {})
+
+    def test_flash_handover_compares_the_factory_mac_of_both_devices(self) -> None:
+        # Synthetic locally administered MAC in the formats reported by the app and ROM.
+        profile = self.profiles["candis"]
+        for serial_number in ("02:a1:b2:c3:d4:e5", "02-A1-B2-C3-D4-E5", "02a1b2c3d4e5"):
+            info = firmware.SerialPortInfo(
+                device="/dev/application",
+                product="MicroPixel Candis",
+                location="",
+                serial_number="02A1B2C3D4E5",
+            )
+            rom_info = firmware.SerialPortInfo(
+                device="/dev/rom", product="ESP32-S31", location="", serial_number=serial_number
+            )
+            with (
+                self.subTest(serial_number=serial_number),
+                self.handover(info, rom_info),
+            ):
+                self.assertEqual(firmware.resolve_flash_port(profile, None, {}), "/dev/rom")
+        # One digit apart is another chip.
+        with self.handover(info, replace(rom_info, serial_number="02:a1:b2:c3:d4:e6")):
+            with self.assertRaisesRegex(
+                firmware.FirmwareToolError, "not the candis board"
+            ):
+                firmware.resolve_flash_port(profile, None, {})
+
+    def test_flash_handover_never_opens_the_download_port(self) -> None:
+        # A loader session that ends leaves the chip in a state where it returns to the
+        # application, so the write that follows finds no download port. The identity of
+        # the download port comes from its enumeration alone.
+        profile = self.profiles["candis"]
+        info = firmware.SerialPortInfo(
+            device="/dev/application",
+            product="MicroPixel Candis",
+            location="",
+            serial_number="02A1B2C3D4E5",
+        )
+        rom_info = firmware.SerialPortInfo(
+            device="/dev/rom", product="ESP32-S31", location="", serial_number="02:a1:b2:c3:d4:e5"
+        )
+        with (
+            self.handover(info, rom_info),
+            mock.patch.object(firmware, "probe_port") as probe,
+            mock.patch.object(firmware.subprocess, "run") as run,
+        ):
+            self.assertEqual(firmware.resolve_flash_port(profile, None, {}), "/dev/rom")
+        probe.assert_not_called()
+        run.assert_not_called()
+
+    def test_flash_handover_needs_a_named_port_when_identity_is_unverifiable(self) -> None:
+        profile = self.profiles["candis"]
+        cases = [
+            ("", "02:be:ef:12:34:56"),  # the application published no MAC
+            ("02BEEF123456", ""),  # the download device was not enumerated with one
+            ("not-a-mac", "02:be:ef:12:34:56"),  # a serial number that is no MAC
+            ("02BEEF123456", "not-a-mac"),
+        ]
+        for serial_number, rom_serial_number in cases:
+            info = firmware.SerialPortInfo(
+                device="/dev/application",
+                product="MicroPixel Candis",
+                location="",
+                serial_number=serial_number,
+            )
+            rom_info = firmware.SerialPortInfo(
+                device="/dev/rom",
+                product="ESP32-S31",
+                location="",
+                serial_number=rom_serial_number,
+            )
+            with (
+                self.subTest(serial_number=serial_number, rom_serial_number=rom_serial_number),
+                self.handover(info, rom_info),
+            ):
+                with self.assertRaisesRegex(firmware.FirmwareToolError, "pass --port"):
+                    firmware.resolve_flash_port(profile, None, {})
+
+    def test_flash_handover_accepts_the_same_physical_port_without_a_mac(self) -> None:
+        # A location ties the application and the download port together on its own.
+        profile = self.profiles["candis"]
+        for serial_number, rom_serial_number in (
+            ("", "02:be:ef:12:34:56"),
+            ("02BEEF123456", ""),
+        ):
+            info = firmware.SerialPortInfo(
+                device="/dev/application",
+                product="MicroPixel Candis",
+                location="usb-1",
+                serial_number=serial_number,
+            )
+            rom_info = firmware.SerialPortInfo(
+                device="/dev/rom",
+                product="ESP32-S31",
+                location="usb-1",
+                serial_number=rom_serial_number,
+            )
+            with (
+                self.subTest(serial_number=serial_number, rom_serial_number=rom_serial_number),
+                self.handover(info, rom_info),
+            ):
+                self.assertEqual(
+                    firmware.resolve_flash_port(profile, None, {}), "/dev/rom"
+                )
+
+    def test_flash_handover_rechecks_the_current_rom_entry(self) -> None:
+        for name in ("candis", "esp-mosaico"):
+            profile = self.profiles[name]
+            app = firmware.SerialPortInfo(
+                device="/dev/application", product=profile.application_usb_products[0], location="usb-1"
+            )
+            rom = firmware.SerialPortInfo(
+                device="/dev/rom", product=profile.rom_usb_products[0], location="usb-1"
+            )
+            for current in (
+                [],
+                [replace(rom, location="")],
+                [replace(rom, location="usb-2")],
+                [replace(rom, product=app.product)],
+            ):
+                with (
+                    self.subTest(profile=name, current=current),
+                    mock.patch.object(firmware, "_resolve_port", return_value=(app.device, app)),
+                    mock.patch.object(firmware, "serial_port_infos", side_effect=[[app], [rom], current]),
+                    mock.patch.object(firmware, "_request_usb_auto_download"),
+                ):
+                    with self.assertRaisesRegex(firmware.FirmwareToolError, "pass --port"):
+                        firmware.resolve_flash_port(profile, None, {})
+
+    def test_flash_rejects_a_port_changed_since_selection(self) -> None:
+        for name in ("candis", "esp-mosaico"):
+            profile = self.profiles[name]
+            app = firmware.SerialPortInfo(
+                "/dev/application", profile.application_usb_products[0], "usb-1", "02A1B2C3D4E5"
+            )
+            other_rom = replace(app, product=profile.rom_usb_products[0], location="usb-2")
+            for selected, current in (
+                (app, []),
+                (app, [other_rom]),
+                (app, [replace(app, serial_number="02A1B2C3D4E6")]),
+                (replace(app, product=profile.rom_usb_products[0]), [other_rom]),
+            ):
+                with (
+                    self.subTest(profile=name, selected=selected, current=current),
+                    mock.patch.object(firmware, "_validate_requested_port"),
+                    mock.patch.object(firmware, "serial_port_infos", side_effect=[[selected], current]),
+                    mock.patch.object(firmware, "_request_usb_auto_download") as request,
+                    mock.patch.object(firmware, "probe_port") as probe,
+                ):
+                    with self.assertRaisesRegex(firmware.FirmwareToolError, "changed after selecting"):
+                        firmware.resolve_flash_port(profile, selected.device, {})
+                request.assert_not_called()
+                probe.assert_not_called()
 
     def test_probe_can_preserve_one_shot_rom_download_state(self) -> None:
         profile = self.profiles["esp-mosaico"]
@@ -425,7 +658,228 @@ lv_mem_size_bytes=1572864
         self.assertEqual(selected, "/dev/rom")
         probe.assert_not_called()
 
-    def test_direct_flash_uses_profile_reset_mode_and_fast_reflash(self) -> None:
+    def test_flash_refuses_the_build_of_another_board_on_the_same_chip(self) -> None:
+        # Candis and ESP-Mosaico share the ESP32-S31, so the chip on the port says
+        # nothing about the image: the build directory has to be the profile's board.
+        with tempfile.TemporaryDirectory() as build:
+            header = Path(build) / "config" / "sdkconfig.h"
+            header.parent.mkdir()
+            for text, board in (
+                ("#define CONFIG_MICROPIXEL_BOARD_CANDIS 1\n", "candis"),
+                ("#define CONFIG_MICROPIXEL_BOARD_ESP_MOSAICO 1\n", "esp-mosaico"),
+            ):
+                with self.subTest(board=board):
+                    header.write_text(text, encoding="utf-8")
+                    write_test_app(Path(build), b"MPXBOARD\0" + board.encode() + b"\0")
+                    other = "esp-mosaico" if board == "candis" else "candis"
+                    firmware.ensure_built_board(
+                        replace(self.profiles[board], build_dir=Path(build))
+                    )
+                    with self.assertRaisesRegex(
+                        firmware.FirmwareToolError, "not for the"
+                    ):
+                        firmware.ensure_built_board(
+                            replace(self.profiles[other], build_dir=Path(build))
+                        )
+
+    def test_app_image_and_legacy_elf_are_checked_independently_of_config(self) -> None:
+        with tempfile.TemporaryDirectory() as build:
+            directory = Path(build)
+            profile = replace(self.profiles["candis"], build_dir=directory)
+            (directory / "config").mkdir()
+            (directory / "config/sdkconfig.h").write_text("#define CONFIG_MICROPIXEL_BOARD_CANDIS 1\n")
+            write_test_app(directory, b"MPXBOARD\0esp-mosaico\0")
+            with self.assertRaisesRegex(firmware.FirmwareToolError, "verified candis image"):
+                firmware.ensure_built_board(profile)
+            write_test_app(directory, b"MPXBOARD\0candis\0")
+            binary = directory / "host.bin"
+            with binary.open("ab") as signed:
+                signed.write(bytes(4096))  # Secure-boot padding follows the image digest.
+            firmware.ensure_built_board(profile)
+            with binary.open("r+b") as damaged:
+                damaged.seek(280)
+                damaged.write(b"X")
+            with self.assertRaisesRegex(firmware.FirmwareToolError, "digest does not match"):
+                firmware.ensure_built_board(profile)
+            legacy = b"\0candis\0MicroPixel Candis\0"
+            write_test_app(directory, legacy)
+            firmware.ensure_built_board(profile)
+            (directory / "micropixel.elf").write_bytes(b"unrelated ELF")
+            with self.assertRaisesRegex(firmware.FirmwareToolError, "application and ELF do not match"):
+                firmware.ensure_built_board(profile)
+            write_test_app(directory, legacy + b"\0esp-mosaico\0MicroPixel ESP-Mosaico\0")
+            with self.assertRaisesRegex(firmware.FirmwareToolError, "verified candis image"):
+                firmware.ensure_built_board(profile)
+
+    def test_app_without_appended_digest_checks_its_segment_checksum(self) -> None:
+        with tempfile.TemporaryDirectory() as build:
+            directory = Path(build)
+            profile = replace(self.profiles["candis"], build_dir=directory)
+            write_test_app(directory, b"MPXBOARD\0candis\0payload", append_digest=False)
+            firmware._verify_app_image(profile)
+            binary = directory / "host.bin"
+            image = bytearray(binary.read_bytes())
+            image[image.index(b"payload")] ^= 1
+            binary.write_bytes(image)
+            with self.assertRaisesRegex(firmware.FirmwareToolError, "checksum does not match"):
+                firmware._verify_app_image(profile)
+
+    def test_flash_built_cli_checks_the_image_before_opening_a_port(self) -> None:
+        with tempfile.TemporaryDirectory() as build:
+            directory = Path(build)
+            (directory / "config").mkdir()
+            (directory / "config/sdkconfig.h").write_text("#define CONFIG_MICROPIXEL_BOARD_CANDIS 1\n")
+            write_test_app(directory, b"MPXBOARD\0esp-mosaico\0")
+            for overrides in ([], ["--build-dir", build]):
+                error = io.StringIO()
+                with (
+                    self.subTest(overrides=overrides),
+                    mock.patch.dict(os.environ, {"CANDIS_HOST_BUILD_DIR": build}),
+                    mock.patch.object(firmware, "locate_idf_py", return_value=Path("idf.py")),
+                    mock.patch.object(firmware, "resolve_flash_port") as resolve,
+                    mock.patch.object(firmware, "run_esptool_flash") as flash,
+                    contextlib.redirect_stderr(error),
+                ):
+                    self.assertEqual(firmware.main(["candis", "flash-built", *overrides]), 2)
+                    self.assertIn("verified candis image", error.getvalue())
+                    resolve.assert_not_called()
+                    flash.assert_not_called()
+
+    def test_unidentified_same_chip_device_requires_explicit_port(self) -> None:
+        for infos in ([], [firmware.SerialPortInfo("tty1", "USB UART Bridge", "")]):
+            with (
+                self.subTest(infos=infos),
+                mock.patch.object(firmware, "serial_port_infos", return_value=infos),
+                mock.patch.object(firmware, "candidate_ports", return_value=["tty1"]),
+                mock.patch.object(firmware, "probe_port") as probe,
+            ):
+                with self.assertRaisesRegex(firmware.FirmwareToolError, "pass --port"):
+                    firmware.resolve_port(self.profiles["candis"], None, environ={})
+                probe.assert_not_called()
+
+    def test_rom_handover_excludes_existing_devices_and_requires_one_new_port(self) -> None:
+        p = self.profiles["candis"]
+        app = firmware.SerialPortInfo("app", p.application_usb_products[0], "")
+        old = firmware.SerialPortInfo("old", p.rom_usb_products[0], "")
+        new = firmware.SerialPortInfo("new", p.rom_usb_products[0], "")
+        extra = replace(new, device="extra")
+        existing = frozenset({old.device})
+        cases = [
+            ([old], "did not appear"),
+            ([app, old, new], "did not appear"),
+            ([old, new, extra], "multiple new ROM"),
+        ]
+        for infos, reason in cases:
+            with (
+                self.subTest(reason=reason, infos=infos),
+                mock.patch.object(firmware, "serial_port_infos", return_value=infos),
+                mock.patch.object(firmware.time, "monotonic", side_effect=[0.0, 1.0]),
+            ):
+                with self.assertRaisesRegex(firmware.FirmwareToolError, reason):
+                    firmware._wait_for_rom_port(p, app.device, "", existing_rom_ports=existing, timeout_seconds=0.2)
+        with (
+            mock.patch.object(firmware, "serial_port_infos", return_value=[old, new]),
+            mock.patch.object(firmware.time, "monotonic", side_effect=[0.0, 1.0]),
+        ):
+            self.assertEqual(
+                firmware._wait_for_rom_port(p, app.device, "", existing_rom_ports=existing, timeout_seconds=0.2),
+                new.device,
+            )
+        with (
+            mock.patch.object(firmware, "serial_port_infos", side_effect=[[old, new], [old, extra]]),
+            mock.patch.object(firmware.time, "monotonic", side_effect=[0.0, 0.0, 1.0]),
+            mock.patch.object(firmware.time, "sleep"),
+        ):
+            with self.assertRaisesRegex(firmware.FirmwareToolError, "multiple new ROM"):
+                firmware._wait_for_rom_port(p, app.device, "", existing_rom_ports=existing, timeout_seconds=0.2)
+
+    def test_rom_handover_matches_mac_without_usb_location(self) -> None:
+        p = self.profiles["candis"]
+        new = firmware.SerialPortInfo("new", p.rom_usb_products[0], "", "02:be:ef:12:34:56")
+        extra = replace(new, device="extra", serial_number="02:00:00:00:00:01")
+        with (
+            mock.patch.object(firmware, "serial_port_infos", return_value=[new, extra]) as scan,
+            mock.patch.object(firmware.time, "sleep") as sleep,
+        ):
+            selected = firmware._wait_for_rom_port(p, "app", "", application_mac="02BEEF123456")
+        self.assertEqual(selected, new.device)
+        scan.assert_called_once_with()
+        sleep.assert_not_called()
+
+    def test_port_of_another_board_is_taken_only_when_named(self) -> None:
+        profile = self.profiles["candis"]
+        with tempfile.NamedTemporaryFile() as serial_port:
+            info = firmware.SerialPortInfo(
+                device=serial_port.name,
+                product="MicroPixel ESP-Mosaico",
+                location="usb-1",
+            )
+            with (
+                mock.patch.object(firmware, "serial_port_infos", return_value=[info]),
+                mock.patch.object(
+                    firmware, "candidate_ports", return_value=[serial_port.name]
+                ),
+                mock.patch.object(firmware, "probe_port") as probe,
+            ):
+                with self.assertRaisesRegex(
+                    firmware.FirmwareToolError, "runs the esp-mosaico firmware"
+                ):
+                    firmware.resolve_port(profile, None, environ={})
+                # A named port is the caller saying which board is at it.
+                with mock.patch.object(
+                    firmware, "_settle_probed_port", return_value=serial_port.name
+                ):
+                    probe.return_value = (True, "Chip is ESP32-S31")
+                    self.assertEqual(
+                        firmware.resolve_port(profile, serial_port.name, environ={}),
+                        serial_port.name,
+                    )
+            probe.assert_called_once()
+
+    def test_shared_download_port_is_taken_only_when_named(self) -> None:
+        profile = self.profiles["candis"]
+        with tempfile.NamedTemporaryFile() as serial_port:
+            info = firmware.SerialPortInfo(
+                device=serial_port.name, product="ESP32-S31", location="usb-1"
+            )
+            with (
+                mock.patch.object(firmware, "serial_port_infos", return_value=[info]),
+                mock.patch.object(
+                    firmware, "candidate_ports", return_value=[serial_port.name]
+                ),
+                mock.patch.object(firmware, "probe_port") as probe,
+            ):
+                with self.assertRaisesRegex(
+                    firmware.FirmwareToolError, "present alike"
+                ):
+                    firmware.resolve_port(profile, None, environ={})
+                self.assertEqual(
+                    firmware.resolve_port(profile, serial_port.name, environ={}),
+                    serial_port.name,
+                )
+            probe.assert_not_called()
+
+    def test_port_running_the_profile_firmware_is_taken_unnamed(self) -> None:
+        profile = self.profiles["candis"]
+        with tempfile.NamedTemporaryFile() as serial_port:
+            info = firmware.SerialPortInfo(
+                device=serial_port.name,
+                product="MicroPixel Candis",
+                location="usb-1",
+            )
+            with (
+                mock.patch.object(firmware, "serial_port_infos", return_value=[info]),
+                mock.patch.object(
+                    firmware, "candidate_ports", return_value=[serial_port.name]
+                ),
+                mock.patch.object(firmware, "probe_port") as probe,
+            ):
+                self.assertEqual(
+                    firmware.resolve_port(profile, None, environ={}), serial_port.name
+                )
+            probe.assert_not_called()
+
+    def test_direct_flash_uses_profile_reset_mode_and_stub_supported_optimizations(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             build_dir = Path(directory)
             (build_dir / "bootloader").mkdir()
@@ -451,15 +905,20 @@ lv_mem_size_bytes=1572864
             profile = replace(
                 self.profiles["esp-mosaico"], build_dir=build_dir
             )
-            result = mock.Mock(returncode=0)
-            with mock.patch.object(
-                firmware.subprocess, "run", return_value=result
-            ) as run:
+            with mock.patch.object(firmware.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
                 firmware.run_esptool_flash(profile, "/dev/rom", 460800)
-        command = run.call_args.args[0]
-        self.assertEqual(command[command.index("--before") + 1], "no-reset")
-        self.assertIn("--diff-with", command)
-        self.assertIn("bootloader/bootloader_flashed.bin", command)
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("--before") + 1], "no-reset")
+                self.assertIn("--no-stub", command)
+                self.assertNotIn("--diff-with", command)
+                self.assertIn("--skip-flashed", command)
+                manifest = build_dir / "flasher_args.json"
+                config = json.loads(manifest.read_text(encoding="utf-8"))
+                config["extra_esptool_args"]["stub"] = True
+                manifest.write_text(json.dumps(config), encoding="utf-8")
+                firmware.run_esptool_flash(profile, "/dev/rom", 460800)
+                self.assertIn("--diff-with", run.call_args.args[0])
+                self.assertIn("bootloader/bootloader_flashed.bin", run.call_args.args[0])
 
     def test_monitor_does_not_reset_or_probe_an_explicit_port(self) -> None:
         profile = self.profiles["metalio-claw4"]
@@ -478,6 +937,38 @@ lv_mem_size_bytes=1572864
         )
         self.assertFalse(default_args.reset)
         self.assertTrue(reset_args.reset)
+
+    def test_prebuilt_board_verified_profiles_lock_only_their_build_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "external"
+            directory.mkdir()
+            (directory / "micropixel.elf").touch()
+            read_only = root / "source"
+            read_only.mkdir()
+            with (
+                mock.patch.object(firmware, "SHARED_IDF_LOCK_PATH", read_only / "managed.lock"),
+                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(root / "cache")}),
+                mock.patch.object(firmware, "locate_idf_py", return_value=Path("idf.py")),
+                mock.patch.object(firmware, "ensure_built_board"),
+                mock.patch.object(firmware, "resolve_flash_port", return_value="selected"),
+            ):
+                def check_lock(profile, _port, _baud):
+                    lock_path = firmware._build_output_lock(profile.build_dir)
+                    self.assertTrue(lock_path.is_relative_to(root / "cache"))
+                    if profile.board_config is None:
+                        self.assertFalse(lock_path.exists())
+                    else:
+                        with lock_path.open("r+b", buffering=0) as contender:
+                            self.assertFalse(firmware._acquire_lock(contender, blocking=False))
+
+                for name in ("m5stack-tab5", "esp-box-3", "candis", "esp-mosaico"):
+                    with self.subTest(profile=name), mock.patch.object(
+                        firmware, "run_esptool_flash", side_effect=check_lock
+                    ) as flash:
+                        self.assertEqual(firmware.main([name, "flash-built", "--build-dir", str(directory)]), 0)
+                        flash.assert_called_once()
+                self.assertEqual(list(read_only.iterdir()), [])
 
     def test_flash_built_is_a_distinct_no_build_action(self) -> None:
         args = firmware._parser().parse_args(["esp-mosaico", "flash-built"])

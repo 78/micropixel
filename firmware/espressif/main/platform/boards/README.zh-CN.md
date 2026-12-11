@@ -112,6 +112,30 @@ registered through `PolledInertialSensorPeripheral` with `D1001InertialAxis`
 mapping chip axes to `{+y, +x, -z}` for the 800×1280 portrait panel. SD, battery
 and RTC are not in this profile yet.
 
+## Candis
+
+`boards/candis/` is the ESP32-S31 Candis core board with its optional Dock
+baseboard: an ST7801N AMOLED module on QSPI (big-endian RGB565, even-aligned
+windows), a CST9220 touch controller, the TG28 PMU (display, audio, expansion
+and motor rails), an RX8130CE RTC, an ES8389 codec and a vibration motor behind
+a low-side switch. The Dock adds a BMI270, an SD card and two module seats behind
+the expansion rail; it is monitored while the board runs, so a Dock can be mated
+or pulled at any time.
+
+The Dock's descriptor EEPROM identifies what was attached. Its sensor channels
+stay registered with the Host and report `not_found` while no Dock answers; the
+polled sensor channels are prepared the first time the chip answers, so a Dock
+mated after boot still gets its sampling timers. The console is the USB-C CDC
+port (the UART0 pads carry the Dock I2C bus), and `flash-host candis` follows the
+application CDC into ROM download mode the same way ESP-Mosaico does.
+
+A short PWRON press sleeps or wakes the board. Holding it opens the Host power
+menu. Connected standby uses Wi-Fi modem sleep and tickless idle; with the radio
+off the board enters explicit light sleep. The audio TX DMA buffers are reserved
+at board setup so the ES8389 can restart after other peripherals have used the
+internal heap. Candis is included in PR compile checks. Its release artifacts
+are not part of the public firmware release matrix.
+
 ## M5Stack Tab5 expansion GPIO
 
 `boards/m5stack-tab5/board_config.hpp` owns the line list and its display

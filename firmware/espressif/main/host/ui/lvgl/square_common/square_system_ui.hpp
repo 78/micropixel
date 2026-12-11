@@ -86,6 +86,13 @@ class SquareSystemUi final : public host_ui::SystemUi {
     void ApplyBrightness(uint8_t percent) override;
     void ApplyVolume(uint8_t percent) override;
     [[nodiscard]] std::expected<void, host_ui::SystemUiError> ShowShutdown() override;
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    [[nodiscard]] std::expected<void, host_ui::SystemUiError> ShowPowerMenu(host_ui::SystemUiActionSink action_sink,
+                                                                            void* action_context) override {
+        return state_.ShowPowerMenu(action_sink, action_context);
+    }
+    void DismissPowerMenu() override { state_.DismissPowerMenu(); }
+#endif
 
    private:
     static void PrepareShutdownLocked(void* context);

@@ -5,18 +5,25 @@
 // though the stored calendar was correct. The policy now clears the flag only
 // when the calendar is trustworthy - written from the system clock, or found to
 // match it - and never while the system clock itself is unusable.
+//
+// The Candis board reads the flag after the calendar, and is covered here for
+// the reviewed defect on that side: a flag read that failed used to pass for a
+// confirmed clear flag, so the system clock was set from a calendar of unknown
+// validity and the question was never asked again.
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 
 #include "esp_timer.h"
 #include "fake_i2c_bus.hpp"
+#include "platform/boards/candis/rtc_clock.hpp"
 #include "platform/boards/m5stack-tab5/rtc_clock.hpp"
 #include "platform/drivers/rtc/rx8130.hpp"
 #include "time_shim.hpp"
 
 namespace {
 
+using CandisRtcClock = micropixel::platform::candis::RtcClock;
 using micropixel::platform::buses::I2cExecutor;
 using micropixel::platform::drivers::rx8130::Decode;
 using micropixel::platform::drivers::rx8130::Encode;
@@ -165,6 +172,47 @@ void UntrustedClockNeverWritesAndClearsOnTheNextTick() {
     Check(FakeDevice(kAddress).writes_to(kRegisterSecond) == 0U, "a now-matching calendar is still not rewritten");
 }
 
+// A flag read that fails says nothing about the supply, so the calendar waits for
+// a refresh that can read the flag.
+void UnreadableFlagWaitsForTheNextRefresh() {
+    Prepare(kPlausibleNow, kPlausibleNow, false);
+    FakeDevice(kAddress).fail_after_reads = 1;  // The calendar reads; the flag read after it fails.
+    I2cExecutor executor;
+    CandisRtcClock clock;
+    clock.Initialize(kBus, executor);
+    Check(set_time_of_day_calls == 0, "a calendar whose flag could not be read is not adopted");
+    Check(FakeDevice(kAddress).writes.empty(), "nothing is written while the calendar's validity is unknown");
+
+    // The driver backs off for a second; the refresh after that asks again.
+    fake_esp_timer_now_us += 2'000'000;
+    FakeFireEspTimer(fake_esp_timer_last);
+    executor.Drain();
+    Check(set_time_of_day_calls == 1, "the next refresh adopts the calendar once the flag reads clear");
+    Check(last_set_time_of_day == kPlausibleNow, "the restored time is the stored calendar");
+    Check(FakeDevice(kAddress).writes.empty(), "a matching calendar is not rewritten");
+}
+
+void UnreadableFlagStillMeansUntrustedWhenItReadsSet() {
+    Prepare(kPlausibleNow, static_cast<std::time_t>(kPlausibleNow - 600), false);
+    FakeDevice(kAddress).fail_after_reads = 1;
+    I2cExecutor executor;
+    CandisRtcClock clock;
+    clock.Initialize(kBus, executor);
+    Check(set_time_of_day_calls == 0, "a calendar whose flag could not be read is not adopted");
+    Check(FakeDevice(kAddress).writes.empty(), "nothing is written while the calendar's validity is unknown");
+
+    // The chip reports the supply drop once its flag can be read: the stored time
+    // stays untrusted, and the trustworthy system clock rewrites it.
+    FakeSetRegister8(kAddress, kRegisterFlag, kFlagVoltageLoss);
+    fake_esp_timer_now_us += 2'000'000;
+    FakeFireEspTimer(fake_esp_timer_last);
+    executor.Drain();
+    Check(set_time_of_day_calls == 0, "a supply drop keeps the stored time untrusted");
+    Check(FakeDevice(kAddress).writes_to(kRegisterSecond) == 1U, "a stale calendar is rewritten once");
+    Check(StoredEpoch(kAddress) == kPlausibleNow, "the rewrite stores the system clock");
+    Check(FakeDevice(kAddress).writes_to(kRegisterFlag) == 1U, "the write-back clears the flag");
+}
+
 }  // namespace
 
 // The RTC policy reaches the Host clock through the standard calls; the Host
@@ -200,6 +248,8 @@ int main() {
     StaleCalendarIsRewrittenAndCleared();
     UnusableCalendarIsRewrittenAndCleared();
     UntrustedClockNeverWritesAndClearsOnTheNextTick();
+    UnreadableFlagWaitsForTheNextRefresh();
+    UnreadableFlagStillMeansUntrustedWhenItReadsSet();
     std::printf("rtc clock policy tests passed\n");
     return 0;
 }

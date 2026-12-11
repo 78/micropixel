@@ -17,6 +17,12 @@ Unless otherwise noted, project-authored source code, documentation, and assets 
 After submodule initialization, the applicable license, third-party attributions, and component-specific license
 files are present in that directory.
 
+## esp-http3
+
+MicroPixel uses the [upstream esp-http3 client](https://github.com/78/esp-http3) at version 1.6.2
+under the Apache-2.0 license. The version is pinned in the
+[firmware component manifest](firmware/espressif/main/idf_component.yml).
+
 ## ESP-IoT-Solution
 
 `firmware/espressif/components/esp-iot-solution/` is a Git submodule of the MicroPixel fork of Espressif's
@@ -24,7 +30,7 @@ esp-iot-solution; the build only uses its `esp_lvgl_adapter` component through `
 
 - fork: <https://github.com/78/esp-iot-solution>;
 - branch: `codex/lvgl-monotonic-tick`;
-- pinned commit: `bdff5cab67300f7fe705ed47af2c4c0ace840a2c`;
+- pinned commit: `4765b3d52ded56f40cdeb058377c9b012287046d`;
 - upstream: <https://github.com/espressif/esp-iot-solution>;
 - copyright: Espressif Systems (Shanghai) CO LTD;
 - license: Apache-2.0.
@@ -198,7 +204,7 @@ artifact and implements only the Web Serial upload and protocol integration arou
 ## Bosch SensorAPI
 
 `firmware/espressif/components/bosch_sensorapi/` contains the minimal unmodified C sources and headers used for
-ESP-Mosaico's BMI270 inertial sensor and two BMM150 magnetometers:
+ESP-Mosaico's BMI270 inertial sensor and two BMM150 magnetometers, and for the BMI270 on the Candis Dock:
 
 - BMI270 SensorAPI: <https://github.com/boschsensortec/BMI270_SensorAPI>, pinned commit
   `41129fcfe39c583ee5462d79195741945d51c1fe`;
@@ -212,11 +218,26 @@ ESP-IDF transport callbacks and board-level scheduling wrappers.
 
 ### esp_codec_dev
 
-ESP-Mosaico, KSDIY P4C5 and ESP32-S3 ES8311/AW88298 initialization use `espressif/esp_codec_dev` 1.6.2 from the ESP Component Registry:
+ESP-Mosaico, KSDIY P4C5, ESP32-S3 ES8311/AW88298 and Candis ES8389 initialization use `espressif/esp_codec_dev`
+1.6.2 from the ESP Component Registry:
 
 - upstream: <https://components.espressif.com/components/espressif/esp_codec_dev>, Apache-2.0;
-- scope: ES8311 codec configuration and the ESP-IDF I2S data interface; MicroPixel supplies the shared-I2C-executor
-  control interface and keeps Host master-volume attenuation in its fixed-capacity audio backend.
+- scope: ES8311 and ES8389 codec configuration and the ESP-IDF I2S data interface; MicroPixel supplies the
+  shared-I2C-executor control interface and keeps Host master-volume attenuation in its fixed-capacity audio backend.
+
+The declared version constraint is recorded in `firmware/espressif/main/idf_component.yml`, and the downloaded
+component retains its complete license file.
+
+### esp_lcd_touch_cst9220
+
+The CST9220 touch controller of Candis is driven with `espressif/esp_lcd_touch_cst9220`
+0.1.2 from the ESP Component Registry:
+
+- upstream: <https://components.espressif.com/components/espressif/esp_lcd_touch_cst9220>, Apache-2.0;
+- source: the `esp_lcd_touch_cst9220` component of Espressif's esp-iot-solution;
+- scope: controller identification and the I2C transport of the touch reports. MicroPixel decodes the raw report
+  frames itself and keeps the edge-interrupt handling and the dropped-report recovery of the Candis touch controller
+  in its own board code (`platform/boards/candis/touch_input.cpp`).
 
 The declared version constraint is recorded in `firmware/espressif/main/idf_component.yml`, and the downloaded
 component retains its complete license file.
@@ -276,8 +297,8 @@ expose the component API to Guest applications.
 
 ### esp_tinyusb and TinyUSB
 
-ESP-Mosaico Type-C CDC uses `espressif/esp_tinyusb` 2.2.1 and its `espressif/tinyusb` dependency from the ESP
-Component Registry:
+The ESP-Mosaico Type-C CDC and the Candis USB console use `espressif/esp_tinyusb` 2.2.1 and its `espressif/tinyusb`
+dependency from the ESP Component Registry:
 
 - Espressif integration: <https://github.com/espressif/esp-usb/tree/master/device/esp_tinyusb>, Apache-2.0;
 - TinyUSB upstream: <https://github.com/hathach/tinyusb>, MIT.
