@@ -454,7 +454,9 @@ lv_mem_size_bytes=1572864
             selected = firmware.resolve_flash_port(profile, application_port, {})
         self.assertEqual(selected, rom_port)
         request.assert_called_once_with(application_port)
-        wait.assert_called_once_with(profile, application_port, "usb-1", existing_rom_ports=frozenset())
+        wait.assert_called_once_with(
+            profile, application_port, "usb-1", application_mac="02BEEF123456", existing_rom_ports=frozenset()
+        )
 
     def test_flash_handover_refuses_the_download_port_of_another_board(self) -> None:
         # Candis and ESP-Mosaico are the same chip and present the same ROM USB product,
@@ -762,20 +764,47 @@ lv_mem_size_bytes=1572864
         new = firmware.SerialPortInfo("new", p.rom_usb_products[0], "")
         extra = replace(new, device="extra")
         existing = frozenset({old.device})
-        cases = [([old], "did not appear"), ([app, old, new], "did not appear"),
-                 ([old, new, extra], "multiple new ROM")]
+        cases = [
+            ([old], "did not appear"),
+            ([app, old, new], "did not appear"),
+            ([old, new, extra], "multiple new ROM"),
+        ]
         for infos, reason in cases:
-            with self.subTest(reason=reason, infos=infos), mock.patch.object(firmware, "serial_port_infos", return_value=infos):
+            with (
+                self.subTest(reason=reason, infos=infos),
+                mock.patch.object(firmware, "serial_port_infos", return_value=infos),
+                mock.patch.object(firmware.time, "monotonic", side_effect=[0.0, 1.0]),
+            ):
                 with self.assertRaisesRegex(firmware.FirmwareToolError, reason):
-                    firmware._wait_for_rom_port(p, app.device, "", existing_rom_ports=existing, timeout_seconds=0.01)
-        with mock.patch.object(firmware, "serial_port_infos", return_value=[old, new]):
+                    firmware._wait_for_rom_port(p, app.device, "", existing_rom_ports=existing, timeout_seconds=0.2)
+        with (
+            mock.patch.object(firmware, "serial_port_infos", return_value=[old, new]),
+            mock.patch.object(firmware.time, "monotonic", side_effect=[0.0, 1.0]),
+        ):
             self.assertEqual(
-                firmware._wait_for_rom_port(p, app.device, "", existing_rom_ports=existing, timeout_seconds=0.01),
+                firmware._wait_for_rom_port(p, app.device, "", existing_rom_ports=existing, timeout_seconds=0.2),
                 new.device,
             )
-        with mock.patch.object(firmware, "serial_port_infos", side_effect=[[old, new], [old, extra]]):
+        with (
+            mock.patch.object(firmware, "serial_port_infos", side_effect=[[old, new], [old, extra]]),
+            mock.patch.object(firmware.time, "monotonic", side_effect=[0.0, 0.0, 1.0]),
+            mock.patch.object(firmware.time, "sleep"),
+        ):
             with self.assertRaisesRegex(firmware.FirmwareToolError, "multiple new ROM"):
                 firmware._wait_for_rom_port(p, app.device, "", existing_rom_ports=existing, timeout_seconds=0.2)
+
+    def test_rom_handover_matches_mac_without_usb_location(self) -> None:
+        p = self.profiles["candis"]
+        new = firmware.SerialPortInfo("new", p.rom_usb_products[0], "", "02:be:ef:12:34:56")
+        extra = replace(new, device="extra", serial_number="02:00:00:00:00:01")
+        with (
+            mock.patch.object(firmware, "serial_port_infos", return_value=[new, extra]) as scan,
+            mock.patch.object(firmware.time, "sleep") as sleep,
+        ):
+            selected = firmware._wait_for_rom_port(p, "app", "", application_mac="02BEEF123456")
+        self.assertEqual(selected, new.device)
+        scan.assert_called_once_with()
+        sleep.assert_not_called()
 
     def test_port_of_another_board_is_taken_only_when_named(self) -> None:
         profile = self.profiles["candis"]

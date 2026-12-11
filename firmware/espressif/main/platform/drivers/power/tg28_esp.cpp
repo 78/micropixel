@@ -193,7 +193,7 @@ constexpr uint8_t kPrechargeTimerEnabled = 1U << 2U;
 constexpr uint8_t kChargeTimerShift = 4U;
 constexpr uint8_t kTimerMask = 0x03U;
 // Every writable bit of REG67: bit 3 is read only.
-constexpr uint8_t kChargeTimerMask = 0xefU;
+constexpr uint8_t kChargeTimerMask = 0xf7U;
 constexpr std::array<uint16_t, 4U> kChargeTimerHours{5U, 8U, 12U, 20U};
 constexpr uint16_t kPrechargeTimerBaseMin = 40U;
 constexpr uint16_t kPrechargeTimerStepMin = 10U;
@@ -272,10 +272,15 @@ esp_err_t Tg28Esp::Attach(i2c_master_bus_handle_t bus, const Config& config) {
     device.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     device.device_address = config.address;
     device.scl_speed_hz = config.scl_speed_hz;
-    bus_ = bus;
+    i2c_master_dev_handle_t attached{};
+    const esp_err_t status = i2c_master_bus_add_device(bus, &device, &attached);
+    if (status != ESP_OK) {
+        return status;
+    }
+    device_ = attached;
     timeout_ms_ = config.timeout_ms;
     allow_protection_changes_ = config.allow_protection_changes;
-    return i2c_master_bus_add_device(bus, &device, &device_);
+    return ESP_OK;
 }
 
 esp_err_t Tg28Esp::RequireProtectionOptIn() const {
@@ -610,8 +615,8 @@ esp_err_t Tg28Esp::ResetFuelGauge() {
     if (allowed != ESP_OK) {
         return allowed;
     }
-    // Only REG17[3] is written: bit 2 would also reset the registers.
-    return UpdateRegister(kRegisterGaugeReset, kGaugeReset, kGaugeReset);
+    // This is a command, not a setting. Never replay the register reset command.
+    return WriteRegister(kRegisterGaugeReset, kGaugeReset);
 }
 
 esp_err_t Tg28Esp::ReadAdcEnabled(uint8_t& enabled) const { return ReadRegister(kRegisterAdcEnable, enabled); }
@@ -629,13 +634,17 @@ esp_err_t Tg28Esp::ReadAdcCode(Tg28EspAdcChannel channel, uint16_t& code) const 
     if (channel == Tg28EspAdcChannel::kGp) {
         return ESP_ERR_NOT_SUPPORTED;
     }
+    const uint8_t mask = static_cast<uint8_t>(channel);
+    if (mask == 0U || (mask & (mask - 1U)) != 0U || mask > static_cast<uint8_t>(Tg28EspAdcChannel::kDie)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     uint8_t enable = 0U;
     esp_err_t status = ReadRegister(kRegisterAdcEnable, enable);
     if (status != ESP_OK) {
         return status;
     }
     // The ADC only converts an enabled channel; a disabled one would answer a stale code.
-    if ((enable & static_cast<uint8_t>(channel)) == 0U) {
+    if ((enable & mask) == 0U) {
         return ESP_ERR_INVALID_STATE;
     }
     const uint8_t high_register = AdcDataRegister(channel);
@@ -702,7 +711,7 @@ uint16_t Tg28Esp::DecodeRailMillivolts(const RailInfo& rail, uint8_t code) {
     }
 }
 
-uint8_t Tg28Esp::EncodeRailCode(const RailInfo& rail, uint16_t millivolts) {
+uint32_t Tg28Esp::EncodeRailCode(const RailInfo& rail, uint16_t millivolts) {
     uint16_t base = 500U;
     uint16_t step = 100U;
     uint8_t first = 0U;
@@ -730,7 +739,7 @@ uint8_t Tg28Esp::EncodeRailCode(const RailInfo& rail, uint16_t millivolts) {
     if (millivolts < base || (millivolts - base) % step != 0U) {
         return 0xffU;
     }
-    return static_cast<uint8_t>(first + (millivolts - base) / step);
+    return first + (static_cast<uint32_t>(millivolts) - base) / step;
 }
 
 esp_err_t Tg28Esp::ReadRailEnabled(Tg28EspRail rail, bool& enabled) const {
@@ -792,11 +801,11 @@ esp_err_t Tg28Esp::SetRailMillivolts(Tg28EspRail rail, uint16_t millivolts) {
     if (info.voltage_reg == 0U) {
         return ESP_ERR_NOT_SUPPORTED;
     }
-    const uint8_t code = EncodeRailCode(info, millivolts);
+    const uint32_t code = EncodeRailCode(info, millivolts);
     if (code > info.maximum_code) {
         return ESP_ERR_INVALID_ARG;
     }
-    return UpdateRegister(info.voltage_reg, info.voltage_mask, code);
+    return UpdateRegister(info.voltage_reg, info.voltage_mask, static_cast<uint8_t>(code));
 }
 
 esp_err_t Tg28Esp::ReadDcdcForcedPwm(Tg28EspRail rail, bool& forced) const {
@@ -996,8 +1005,12 @@ esp_err_t Tg28Esp::SetWatchdogEnabled(bool enabled) {
 }
 
 esp_err_t Tg28Esp::FeedWatchdog() {
-    // REG19[3] is the clear command; it reads back as 0.
-    return UpdateRegister(kRegisterWatchdogControl, 0x08U, 0x08U);
+    uint8_t control = 0U;
+    const esp_err_t status = ReadRegister(kRegisterWatchdogControl, control);
+    if (status != ESP_OK) {
+        return status;
+    }
+    return WriteRegister(kRegisterWatchdogControl, static_cast<uint8_t>(control | 0x08U));
 }
 
 esp_err_t Tg28Esp::ReadChgled(Tg28EspChgled& led) const {
@@ -1019,6 +1032,9 @@ esp_err_t Tg28Esp::ReadChgled(Tg28EspChgled& led) const {
 }
 
 esp_err_t Tg28Esp::SetChgled(const Tg28EspChgled& led) {
+    if (led.mode > Tg28EspChgledMode::kManual || led.output > Tg28EspChgledOutput::kLow) {
+        return ESP_ERR_INVALID_ARG;
+    }
     const uint8_t value = static_cast<uint8_t>((static_cast<uint8_t>(led.output) << 4U) |
                                                (static_cast<uint8_t>(led.mode) << 1U) | (led.enabled ? 0x01U : 0U));
     return UpdateRegister(kRegisterChgled, 0x37U, value);
@@ -1115,17 +1131,6 @@ esp_err_t Tg28Esp::SetPowerControl(const Tg28EspPowerControl& control) {
                                                (control.pwrok_low_restarts ? kPowerControlPwrokRestarts : 0U) |
                                                (control.power_key_16s_shuts_down ? kPowerControlKey16s : 0U));
     return UpdateRegister(kRegisterPowerControl, kPowerControlMask, value);
-}
-
-esp_err_t Tg28Esp::ReadBatfetOnWhenPoweredOff(bool& enabled) const {
-    uint8_t value = 0U;
-    const esp_err_t status = ReadRegister(kRegisterBatfetControl, value);
-    enabled = status == ESP_OK && (value & kBatfetOnWhenPoweredOff) != 0U;
-    return status;
-}
-
-esp_err_t Tg28Esp::SetBatfetOnWhenPoweredOff(bool enabled) {
-    return UpdateRegister(kRegisterBatfetControl, kBatfetOnWhenPoweredOff, enabled ? kBatfetOnWhenPoweredOff : 0U);
 }
 
 esp_err_t Tg28Esp::ReadDieProtection(Tg28EspDieProtection& protection) const {
@@ -1480,19 +1485,21 @@ esp_err_t Tg28Esp::SetJeita(const Tg28EspJeita& jeita) {
         static_cast<uint8_t>((jeita.warm_current_halved ? kJeitaWarmCurrentHalved : 0U) |
                              (jeita.cool_current_halved ? kJeitaCoolCurrentHalved : 0U) |
                              (jeita.warm_voltage_steps << kJeitaWarmVoltageShift) | jeita.cool_voltage_steps);
-    const uint8_t values[]{static_cast<uint8_t>(jeita.enabled ? kJeitaEnabled : 0U), profile,
-                           static_cast<uint8_t>(jeita.cool_mv / kJeitaCoolStepMv),
+    const uint8_t values[]{profile, static_cast<uint8_t>(jeita.cool_mv / kJeitaCoolStepMv),
                            static_cast<uint8_t>(jeita.warm_mv / kJeitaWarmStepMv)};
-    // REG58 holds the enable; REG59 to REG5B the profile. An earlier write can have
-    // landed when a later one fails.
+    // Keep JEITA off until the entire profile has been committed to the PMU.
+    esp_err_t status = UpdateRegister(kRegisterJeita, kJeitaEnabled, 0U);
+    if (status != ESP_OK) {
+        return status;
+    }
     for (size_t index = 0U; index < sizeof(values); ++index) {
-        const uint8_t mask = index == 0U ? kJeitaEnabled : (index == 1U ? 0x5fU : 0xffU);
-        const esp_err_t status = UpdateRegister(static_cast<uint8_t>(kRegisterJeita + index), mask, values[index]);
+        const uint8_t mask = index == 0U ? 0x5fU : 0xffU;
+        status = UpdateRegister(static_cast<uint8_t>(kRegisterJeita + 1U + index), mask, values[index]);
         if (status != ESP_OK) {
             return status;
         }
     }
-    return ESP_OK;
+    return jeita.enabled ? UpdateRegister(kRegisterJeita, kJeitaEnabled, kJeitaEnabled) : ESP_OK;
 }
 
 esp_err_t Tg28Esp::ReadThermalRegulation(uint16_t& celsius) const {

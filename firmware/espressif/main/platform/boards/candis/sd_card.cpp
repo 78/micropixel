@@ -2,6 +2,7 @@
 #include "platform/boards/candis/sd_card.hpp"
 
 #include <cstring>
+#include <limits>
 
 #include "driver/sdmmc_host.h"
 #include "esp_check.h"
@@ -31,46 +32,60 @@ bool SameCard(const sdmmc_cid_t& a, const sdmmc_cid_t& b) {
 
 }  // namespace
 
+sdmmc_card_t* SdCard::SectorLink::AcquireCard() const {
+    // Join the drain before reading the binding. Once Unbind clears it, a new
+    // caller either sees no card or acquires the fully initialized replacement.
+    in_flight_.fetch_add(1U);
+    sdmmc_card_t* card = card_.load();
+    if (card == nullptr) {
+        ReleaseCard();
+    }
+    return card;
+}
+
 uint32_t SdCard::SectorLink::sector_size() const {
-    const sdmmc_card_t* card = card_.load(std::memory_order_acquire);
-    return card != nullptr ? static_cast<uint32_t>(card->csd.sector_size) : 0U;
+    const sdmmc_card_t* card = AcquireCard();
+    if (card == nullptr) {
+        return 0U;
+    }
+    const auto size = static_cast<uint32_t>(card->csd.sector_size);
+    ReleaseCard();
+    return size;
 }
 
 uint64_t SdCard::SectorLink::sector_count() const {
-    const sdmmc_card_t* card = card_.load(std::memory_order_acquire);
-    return card != nullptr ? static_cast<uint64_t>(card->csd.capacity) : 0U;
+    const sdmmc_card_t* card = AcquireCard();
+    if (card == nullptr) {
+        return 0U;
+    }
+    const auto count = static_cast<uint64_t>(card->csd.capacity);
+    ReleaseCard();
+    return count;
 }
 
 bool SdCard::SectorLink::ReadSectors(uint64_t first_sector, size_t count, uint8_t* destination) {
-    sdmmc_card_t* card = card_.load();
+    if (first_sector > std::numeric_limits<size_t>::max()) {
+        return false;
+    }
+    sdmmc_card_t* card = AcquireCard();
     if (card == nullptr) {
         return false;
     }
-    in_flight_.fetch_add(1U);
-    // Unbind() clears the pointer before it waits for the counter, so a request that
-    // passed the check above either stands in the counter before that wait or sees the
-    // cleared pointer here.
-    if (card_.load() == nullptr) {
-        in_flight_.fetch_sub(1U);
-        return false;
-    }
     const bool read = sdmmc_read_sectors(card, destination, static_cast<size_t>(first_sector), count) == ESP_OK;
-    in_flight_.fetch_sub(1U);
+    ReleaseCard();
     return read;
 }
 
 bool SdCard::SectorLink::WriteSectors(uint64_t first_sector, size_t count, const uint8_t* source) {
-    sdmmc_card_t* card = card_.load();
+    if (first_sector > std::numeric_limits<size_t>::max()) {
+        return false;
+    }
+    sdmmc_card_t* card = AcquireCard();
     if (card == nullptr) {
         return false;
     }
-    in_flight_.fetch_add(1U);
-    if (card_.load() == nullptr) {
-        in_flight_.fetch_sub(1U);
-        return false;
-    }
     const bool written = sdmmc_write_sectors(card, source, static_cast<size_t>(first_sector), count) == ESP_OK;
-    in_flight_.fetch_sub(1U);
+    ReleaseCard();
     return written;
 }
 
@@ -90,6 +105,7 @@ SdCard::~SdCard() { ReleaseSlot(); }
 
 esp_err_t SdCard::ReleaseSlot() {
     if (slot_owned_) {
+        // The IDF releases the controller when its last slot is deinitialized.
         const esp_err_t status = sdmmc_host_deinit_slot(SDMMC_HOST_SLOT_0);
         if (status != ESP_OK) {
             ESP_LOGW(kTag, "SDMMC slot release failed: %s", esp_err_to_name(status));

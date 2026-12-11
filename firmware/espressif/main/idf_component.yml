@@ -1,7 +1,6 @@
 dependencies:
   idf:
     version: ">=5.1"
-  # The Candis sleep adapter uses the stop acknowledgments of this exact version.
   78/esp-http3:
     version: "1.6.2"
   lvgl/lvgl:

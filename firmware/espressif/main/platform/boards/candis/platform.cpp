@@ -3,12 +3,12 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 #include "driver/i2c_master.h"
@@ -38,7 +38,6 @@
 #include "platform/boards/candis/display/display_pipeline.hpp"
 #include "platform/boards/candis/dock.hpp"
 #include "platform/boards/candis/haptic_actuator.hpp"
-#include "platform/boards/candis/http3_stop.hpp"
 #include "platform/boards/candis/i2s_audio_sink.hpp"
 #include "platform/boards/candis/platform_state.hpp"
 #include "platform/boards/candis/pmic.hpp"
@@ -436,6 +435,8 @@ class CandisBoard final : public Board, public device::Power {
     bool restore_submitted_{};  // Host power task only.
     // The Host took its App storage at boot; a card that appears later cannot replace it.
     bool storage_published_{};
+    bool storage_registration_complete_{};
+    std::mutex dock_devices_mutex_;
 };
 
 esp_err_t CandisBoard::Initialize(BoardContext& context) {
@@ -500,11 +501,14 @@ esp_err_t CandisBoard::InitializePeripherals(BoardContext& context) {
         state_.development_display.Start(touch_input_, state_.local_control, board_detail::kWidth,
                                          board_detail::kHeight, transports::DevelopmentCaptureHook::For(presentation_)),
         board_detail::kTag, "start USB screen capture and local control");
-    ESP_LOGI(board_detail::kTag,
-             "board peripherals: display=ST7801N touch=%s rtc=%s codec=%s dock=%s imu=%s motor=%s card=%s",
-             touch_input_.protocol(), rtc_clock_.available() ? "ready" : "unavailable",
-             codec_present_ ? "acknowledged" : "absent", DescribeDock(), DescribeInertial(),
-             motor_ready_ ? "ready" : "unavailable", card_state_);
+    {
+        std::lock_guard lock(dock_devices_mutex_);
+        ESP_LOGI(board_detail::kTag,
+                 "board peripherals: display=ST7801N touch=%s rtc=%s codec=%s dock=%s imu=%s motor=%s card=%s",
+                 touch_input_.protocol(), rtc_clock_.available() ? "ready" : "unavailable",
+                 codec_present_ ? "acknowledged" : "absent", DescribeDock(), DescribeInertial(),
+                 motor_ready_ ? "ready" : "unavailable", card_state_);
+    }
     // Logged here rather than at entry: the USB console comes up a few seconds into the
     // boot and the earliest records of a fresh session can be lost.
     ESP_LOGI(board_detail::kTag, "reset reason: %s", ResetReasonName(esp_reset_reason()));
@@ -614,6 +618,7 @@ void CandisBoard::BringDockUp(candis::DockPresence presence, const candis::DockI
         // Something answers on the connector that this firmware will not drive.
         return;
     }
+    std::lock_guard lock(dock_devices_mutex_);
     const bool first_attempt = !dock_devices_up_ && !imu_attempted_ && !card_settled_;
     if (!first_attempt && imu_ready_ && card_settled_ && !sensors_.HasPendingSampling()) {
         return;  // everything this connection can bring up is up
@@ -657,7 +662,7 @@ void CandisBoard::BringDockUp(candis::DockPresence presence, const candis::DockI
             card_ready_ = true;
             card_settled_ = true;
             card_state_ = "ready";
-            if (!storage_published_) {
+            if (storage_registration_complete_ && !storage_published_) {
                 // The Host takes the storage set once, at boot.
                 ESP_LOGW(board_detail::kTag, "card ready, but the App Store keeps the storage set published at boot");
             }
@@ -685,6 +690,7 @@ void CandisBoard::BringDockUp(candis::DockPresence presence, const candis::DockI
 }
 
 void CandisBoard::TakeDockDown() {
+    std::lock_guard lock(dock_devices_mutex_);
     const bool had_devices = dock_devices_up_;
     dock_devices_up_ = false;
     dock_retry_ticks_.store(0U);
@@ -696,6 +702,10 @@ void CandisBoard::TakeDockDown() {
     imu_ready_ = imu_attempted_ = false;
     card_ready_ = card_settled_ = false;
     card_state_ = "none";
+    const esp_err_t sensor_status = sensors_.Release();
+    if (sensor_status != ESP_OK) {
+        ESP_LOGW(board_detail::kTag, "BMI270 release deferred: %s", esp_err_to_name(sensor_status));
+    }
     if (!had_devices) {
         card_drained_ = state_.card.Release();  // A failed initial probe may still own a slot.
         return;
@@ -703,7 +713,6 @@ void CandisBoard::TakeDockDown() {
     if (motor_ready_) {
         (void)haptics_.Stop(haptics::TimedHapticsPeripheral::kChannel);
     }
-    sensors_.Release();
     card_drained_ = state_.card.Release();
     battery_.RefreshSoon();
     ESP_LOGI(board_detail::kTag, "the Dock's devices are down; the expansion switch stays on for a new Dock");
@@ -779,11 +788,14 @@ esp_err_t CandisBoard::Register(BoardContext& context) {
     registration.SetPower(*this);
     registration.SetLocalControl(state_.local_control);
     registration.SetSystemUi(system_ui_);
-    if (device::BlockStorage* card = state_.card.storage(); card != nullptr) {
-        // The card is the user's: the App Store mounts it as downloaded-App storage and
-        // never formats it without a confirmation in the System settings.
-        registration.SetAppStorage(*card, 0U, /*removable=*/true);
-        storage_published_ = true;
+    {
+        std::lock_guard lock(dock_devices_mutex_);
+        if (device::BlockStorage* card = state_.card.storage(); card != nullptr) {
+            // The App Store uses the card as downloaded-App storage.
+            registration.SetAppStorage(*card, 0U, /*removable=*/true);
+            storage_published_ = true;
+        }
+        storage_registration_complete_ = true;
     }
     // The inertial channels are published in every boot: a Dock mated later fills them
     // in, and until then they answer "not found" like any absent device.
@@ -811,16 +823,7 @@ void CandisBoard::BindBackgroundExecutor(work::BackgroundExecutor& executor) {
     wifi_.BindBackgroundExecutor(executor);
 }
 
-std::expected<void, device::PowerError> CandisBoard::EnterLowPower() {
-#if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
-    std::unique_lock guard(candis::Http3StopMutex(), std::defer_lock);
-    if (!guard.try_lock_for(std::chrono::seconds(3))) {
-        ESP_LOGW(board_detail::kTag, "sleep deferred: HTTP/3 stop acknowledgment pending");
-        return std::unexpected(device::PowerError::kSleepRejected);
-    }
-#endif
-    return SleepCycle();
-}
+std::expected<void, device::PowerError> CandisBoard::EnterLowPower() { return SleepCycle(); }
 
 namespace {
 // esp_light_sleep_start() arms the RTC watchdog itself, with a one second timeout, unless the
@@ -901,6 +904,8 @@ std::atomic<bool> auto_sleep_owns_rwdt{false};
 std::atomic<uint32_t> auto_sleep_count{0U};
 std::atomic<int64_t> auto_sleep_us{0};
 
+// The pinned IDF calls the PM callbacks outside esp_light_sleep_start(), with the
+// flash cache available even when CONFIG_PM_SLP_IRAM_OPT is enabled.
 esp_err_t OnAutoSleepEnter(int64_t /*sleep_time_us*/, void* /*argument*/) {
     if (auto_sleep_watchdog.load(std::memory_order_relaxed)) {
         auto_sleep_owns_rwdt.store(TakeRtcWatchdogBeforeSleep(), std::memory_order_relaxed);
@@ -1035,7 +1040,7 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
     // GPIO0 is the shared open-drain TG28/RX8130CE interrupt. Keep it edge-triggered
     // during connected standby. WaitForConnectedWake() polls for PWRON on timer wakes,
     // so another source holding GPIO0 low cannot prevent automatic light sleep.
-    const esp_pm_config_t standby_clocks{
+    esp_pm_config_t standby_clocks{
         .max_freq_mhz = 240,
         .min_freq_mhz = CONFIG_XTAL_FREQ,
         .light_sleep_enable = allow_auto_sleep,
@@ -1047,7 +1052,9 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
     // would enter with the PLL retention silently inactive.
     const esp_err_t xtal = esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_ON);
     if (xtal != ESP_OK) {
-        ESP_LOGW(board_detail::kTag, "XTAL domain not retained for the standby: %s", esp_err_to_name(xtal));
+        standby_clocks.light_sleep_enable = false;
+        ESP_LOGW(board_detail::kTag, "XTAL retention unavailable; connected standby without automatic sleep: %s",
+                 esp_err_to_name(xtal));
     }
 #endif
     // Remember the first configuration this boot ran with, and restore that rather than
@@ -1065,7 +1072,6 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
     }
     if (clock_status != ESP_OK) {
         ESP_LOGW(board_detail::kTag, "connected standby using current CPU clock: %s", esp_err_to_name(clock_status));
-    } else {
     }
 
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
@@ -1105,8 +1111,10 @@ esp_err_t CandisBoard::WaitInConnectedStandby(bool& restore_watchdog_armed) {
         }
     }
 #ifdef MICROPIXEL_CANDIS_RETAIN_PSRAM_CLOCK
-    // Symmetric release of this cycle's XTAL reference.
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF));
+    // OFF releases only this cycle's reference. AUTO clears all XTAL references.
+    if (xtal == ESP_OK) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF));
+    }
 #endif
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
     {
@@ -1367,7 +1375,6 @@ std::expected<void, device::PowerError> CandisBoard::SleepCycle() {
         // The screen is back; what is left of the monitor's round is the Dock's own bring-up.
         const int64_t dock_wait_us = esp_timer_get_time();
         const bool settled = dock_.WaitForFirstRound(pdMS_TO_TICKS(kDockWakeRoundTimeoutMs));
-        wake_reattach_.store(false, std::memory_order_release);
         // A Dock this firmware drives, as opposed to one present but rejected.
         const auto answers = [this] {
             const candis::DockPresence presence = dock_.presence();
@@ -1416,6 +1423,7 @@ std::expected<void, device::PowerError> CandisBoard::SleepCycle() {
                          total_ms);
             }
         }
+        wake_reattach_.store(false, std::memory_order_release);
     }
     restore_submitted_ = background_ != nullptr && background_->Submit(DeferredRestoreEntry, this);
     if (restore_submitted_) {

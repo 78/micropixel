@@ -157,6 +157,7 @@ esp_err_t CandisDisplayPipeline::ShowStartupFrameLocked() {
 }
 
 esp_err_t CandisDisplayPipeline::StartUiSubmissionLocked() {
+    std::lock_guard lock(ui_submit_lifetime_mutex_);
     ESP_RETURN_ON_FALSE(display_ != nullptr && shadow_ready_ && ui_submit_task_ == nullptr, ESP_ERR_INVALID_STATE, kTag,
                         "start UI submission after startup frame");
     const uint32_t bytes = geometry_.width * geometry_.height * kBytesPerPixel;
@@ -220,6 +221,7 @@ void CandisDisplayPipeline::UiSubmitLoop() {
 }
 
 bool CandisDisplayPipeline::WaitForUiSubmission(TickType_t timeout) {
+    std::lock_guard lock(ui_submit_lifetime_mutex_);
     if (ui_submit_idle_ == nullptr) {
         return true;
     }
@@ -276,6 +278,9 @@ void CandisDisplayPipeline::StopUiSubmission() {
     if (ui_submit_task_ == nullptr) {
         return;
     }
+    // The LVGL callbacks can submit work too. Use the same lock order as startup.
+    ESP_ERROR_CHECK(esp_lv_adapter_lock(-1));
+    std::lock_guard lock(ui_submit_lifetime_mutex_);
     lv_timer_delete(ui_retry_timer_);
     ui_retry_timer_ = nullptr;
     (void)xSemaphoreTake(ui_submit_idle_, portMAX_DELAY);
@@ -285,6 +290,8 @@ void CandisDisplayPipeline::StopUiSubmission() {
     vSemaphoreDelete(ui_submit_idle_);
     ui_submit_idle_ = nullptr;
     ui_submit_task_ = nullptr;
+    flush_owner_ = nullptr;
+    esp_lv_adapter_unlock();
     while (transport_.WaitUntilIdle() == ESP_ERR_TIMEOUT) {
     }
     heap_caps_free(ui_snapshot_);
@@ -615,23 +622,25 @@ esp_err_t CandisDisplayPipeline::DisplayOnOff(esp_lcd_panel_t* panel, bool on) {
 }
 
 esp_err_t CandisDisplayPipeline::Blit(int x1, int y1, int x2, int y2, const void* pixels) {
+    std::lock_guard lock(ui_submit_lifetime_mutex_);
+    if (ui_submit_stopping_) {
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t status = ESP_OK;
     if (ui_submit_task_ == nullptr) {
         status = transport_.SubmitWindow(x1, y1, x2, y2, pixels, FrameSync::kTearingEdge, WindowSource::kGuestFrame);
     } else if (xSemaphoreTake(ui_submit_idle_, portMAX_DELAY) != pdTRUE) {
         status = ESP_ERR_INVALID_STATE;
-    } else if (ui_submit_stopping_) {
-        status = ESP_ERR_INVALID_STATE;
-        (void)xSemaphoreGive(ui_submit_idle_);
     } else {
         // Streamed from this task, with the staging copy kept off the Guest's core.
         // Each strip has to be queued as soon as the previous one has left the bus,
         // so for the window the task runs above LVGL, I2C and audio; at its own
         // priority every strip waited behind LVGL whenever a touch sample raised it.
-        const UBaseType_t priority = uxTaskPriorityGet(nullptr);
+        TaskStatus_t current{};
+        vTaskGetInfo(nullptr, &current, pdFALSE, eRunning);
         vTaskPrioritySet(nullptr, PanelTransport::kGuestStreamPriority);
         status = transport_.SubmitWindow(x1, y1, x2, y2, pixels, FrameSync::kTearingEdge, WindowSource::kGuestFrame);
-        vTaskPrioritySet(nullptr, priority);
+        vTaskPrioritySet(nullptr, current.uxBasePriority);
         (void)xSemaphoreGive(ui_submit_idle_);
     }
     return status;

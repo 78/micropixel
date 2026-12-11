@@ -532,9 +532,8 @@ menu "MicroPixel Remote Control"
         depends on MICROPIXEL_BOARD_CANDIS && MICROPIXEL_REMOTE_CONTROL_AGENT
         default n
         help
-            Pause new remote work during a board sleep cycle. An outstanding
-            network request can finish after wake. The Candis profile serializes
-            transport stop waits with the board sleep transition.
+            Close the remote transport before the board enters sleep and
+            reconnect after wake. Skip sleep if the worker cannot pause in time.
 
     config MICROPIXEL_REMOTE_CONTROL_HOST
         string "Control service hostname"

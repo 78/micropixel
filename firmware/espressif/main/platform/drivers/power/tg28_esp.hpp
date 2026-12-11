@@ -349,14 +349,16 @@ struct Register final {
 
 inline constexpr Register kRegisters[]{
     {0x04U, 0x00U, 0xffU, 0x00U, kPowerControlDomain},  // REG04 to REG07 data buffer
-    {0x10U, 0x30U, 0xffU, 0x00U, kPowerControlDomain},  // off-discharge on, PWROK restarts
+    {0x10U, 0x30U, 0x34U, 0x00U, kPowerControlDomain},  // off-discharge on, PWROK restarts
     {0x12U, 0x00U, 0x08U, 0x00U, kPowerControlDomain},  // BATFET off when powered off
     {0x13U, 0x03U, 0x07U, 0x00U, kPowerControlDomain},  // die warning 125 C, detect on
     {0x14U, 0x05U, 0x07U, 0x00U, kPowerControlDomain},  // minimum system voltage 3.7 V
     {0x15U, 0x06U, 0x0fU, 0x00U, kChargerDomain},       // VINDPM 4.36 V
     {0x16U, 0x04U, 0x07U, 0x00U, kChargerDomain},       // input limit 1500 mA
-    {0x18U, 0x0aU, 0x0fU, 0x00U, kChargerDomain},       // cell charge and gauge on
-    {0x19U, 0x06U, 0x3fU, 0x00U, kWatchdogDomain},      // off, 64 s, interrupt only
+    {0x18U, 0x02U, 0x06U, 0x00U, kChargerDomain},       // cell charge on, button charge off
+    {0x18U, 0x08U, 0x08U, 0x00U, kGaugeDomain},         // gauge on
+    {0x18U, 0x00U, 0x01U, 0x00U, kWatchdogDomain},      // watchdog off
+    {0x19U, 0x06U, 0x37U, 0x00U, kWatchdogDomain},      // off, 64 s, interrupt only
     {0x1aU, 0xa1U, 0xffU, 0x00U, kGaugeDomain},         // warnings at 15 % and 1 %
     {0x1bU, 0x00U, 0x0cU, 0x00U, kPowerControlDomain},  // GPIO1 high impedance
     {0x22U, 0x06U, 0x07U, 0x00U, kPowerKeyDomain},      // die and key power-off on, key powers off
@@ -364,7 +366,7 @@ inline constexpr Register kRegisters[]{
     {0x24U, 0x00U, 0x07U, 0x07U, kPowerKeyDomain},      // VSYS power-off threshold: EFUSE
     {0x25U, 0x18U, 0x1cU, 0x00U, kPowerKeyDomain},      // PWROK checked, power-off delayed
     {0x25U, 0x00U, 0x03U, 0x03U, kPowerKeyDomain},      // PWROK delay: EFUSE
-    {0x26U, 0x08U, 0x1fU, 0x00U, kSleepDomain},         // PWROK low on wake
+    {0x26U, 0x08U, 0x1cU, 0x00U, kSleepDomain},         // PWROK low on wake
     {0x27U, 0x15U, 0x3fU, 0x00U, kPowerKeyDomain},      // 512 ms on, 1.5 s irq, 6 s off
     {0x28U, 0x00U, 0xffU, 0x00U, kFastPowerOnDomain},   // no fast sequence
     {0x29U, 0x00U, 0xffU, 0x00U, kFastPowerOnDomain},
@@ -405,7 +407,7 @@ inline constexpr Register kRegisters[]{
     {0x85U, 0x64U, 0x7fU, 0x7fU, kSystemConvertersDomain},  // DCDC4 1.8 V: Table 6-3, EFUSE
     {0x90U, 0x00U, 0xffU, 0xffU, kOutputsDomain},           // every LDO and switch off: Table 6-3, EFUSE
     {0x91U, 0x00U, 0x01U, 0x01U, kOutputsDomain},
-    {0xa2U, 0x00U, 0x21U, 0x00U, kGaugeDomain},  // gauge model from ROM, writer closed
+    {0xa2U, 0x00U, 0x11U, 0x00U, kGaugeDomain},  // gauge model from ROM, writer closed
 };
 
 // The same configuration as the values the coded interfaces use.
@@ -482,9 +484,6 @@ class Tg28Esp final {
 
     [[nodiscard]] esp_err_t ReadPowerControl(Tg28EspPowerControl& control) const;
     [[nodiscard]] esp_err_t SetPowerControl(const Tg28EspPowerControl& control);
-    // REG12[3]: keeps BATFET closed while the PMU is off on battery only.
-    [[nodiscard]] esp_err_t ReadBatfetOnWhenPoweredOff(bool& enabled) const;
-    [[nodiscard]] esp_err_t SetBatfetOnWhenPoweredOff(bool enabled);
     [[nodiscard]] esp_err_t ReadDieProtection(Tg28EspDieProtection& protection) const;
     // 115, 125 or 135 degrees Celsius.
     [[nodiscard]] esp_err_t SetDieProtection(const Tg28EspDieProtection& protection);
@@ -543,7 +542,7 @@ class Tg28Esp final {
     // written unless every field is.
     [[nodiscard]] esp_err_t SetTemperatureThresholds(const Tg28EspTemperatureThresholds& thresholds);
     [[nodiscard]] esp_err_t ReadJeita(Tg28EspJeita& jeita) const;
-    // Cool is 0 to 4080 mV in 16 mV steps, warm 0 to 4040 mV in 8 mV steps.
+    // Cool is 0 to 4080 mV in 16 mV steps, warm 0 to 2040 mV in 8 mV steps.
     [[nodiscard]] esp_err_t SetJeita(const Tg28EspJeita& jeita);
 
     [[nodiscard]] esp_err_t ReadGaugeConfig(Tg28EspGaugeConfig& config) const;
@@ -735,14 +734,13 @@ class Tg28Esp final {
     static uint16_t DecodeRailMillivolts(const RailInfo& rail, uint8_t code);
     // The code of an exact setpoint, or 0xff when the setpoint is not one of the
     // rail's steps.
-    static uint8_t EncodeRailCode(const RailInfo& rail, uint16_t millivolts);
+    static uint32_t EncodeRailCode(const RailInfo& rail, uint16_t millivolts);
     // Packs the three interrupt banks into one word, bank 0 in the low byte.
     [[nodiscard]] esp_err_t ReadInterruptBanks(uint8_t reg, uint32_t& flags) const;
     [[nodiscard]] esp_err_t WriteInterruptBanks(uint8_t reg, uint32_t flags) const;
     // REG26 with the configuration bits and the two control bits of `command`.
     [[nodiscard]] esp_err_t SleepCommand(const Tg28EspSleepConfig& config, uint8_t command) const;
 
-    i2c_master_bus_handle_t bus_{};
     i2c_master_dev_handle_t device_{};
     int timeout_ms_{100};
     bool allow_protection_changes_{false};

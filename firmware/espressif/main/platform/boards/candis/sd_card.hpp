@@ -59,15 +59,17 @@ class SdCard final {
         [[nodiscard]] sdmmc_card_t* card() const { return card_.load(std::memory_order_acquire); }
         // True while a transfer is still using the card object, including one that
         // outlived Unbind().
-        [[nodiscard]] bool Busy() const { return in_flight_.load(std::memory_order_acquire) != 0U; }
+        [[nodiscard]] bool Busy() const { return in_flight_.load() != 0U; }
         [[nodiscard]] uint32_t sector_size() const override;
         [[nodiscard]] uint64_t sector_count() const override;
         [[nodiscard]] bool ReadSectors(uint64_t first_sector, size_t count, uint8_t* destination) override;
         [[nodiscard]] bool WriteSectors(uint64_t first_sector, size_t count, const uint8_t* source) override;
 
        private:
+        [[nodiscard]] sdmmc_card_t* AcquireCard() const;
+        void ReleaseCard() const { in_flight_.fetch_sub(1U); }
         std::atomic<sdmmc_card_t*> card_{};
-        std::atomic<uint32_t> in_flight_{};
+        mutable std::atomic<uint32_t> in_flight_{};
     };
 
     // The card as the SDMMC host identified it. It is larger than a pointer, so it

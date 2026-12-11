@@ -3671,10 +3671,9 @@ class ActiveHost final {
         next_performance_sample_us = esp_timer_get_time() + kPerformanceSamplePeriodUs;
     }
 
-    // A power-off arrives as a request from elsewhere. The restart and the transport
-    // mode are chosen in the power menu, with the board awake and nothing pending.
-    void RunShutdown(host_power::ShutdownEnd end = host_power::ShutdownEnd::kPowerOff) {
-        if (end == host_power::ShutdownEnd::kPowerOff) {
+    // A queued power request uses the Shell flag. A menu choice is already accepted.
+    void RunShutdown(host_power::ShutdownEnd end = host_power::ShutdownEnd::kPowerOff, bool from_power_menu = false) {
+        if (!from_power_menu) {
             if (!shell_.PowerOffRequested() || !power_state_.BeginShutdown()) {
                 return;
             }
@@ -3765,13 +3764,7 @@ class ActiveHost final {
         if (!choice.has_value()) {
             return;
         }
-        if (*choice == host_ui::PowerMenuChoice::kPowerOff) {
-            // The same entry as a shutdown asked for from elsewhere. An App the menu left
-            // suspended is stopped by the sequence, like one suspended for the status
-            // layer; going around the request is what left it suspended with the board on.
-            (void)shell_.NotifyPowerOffRequested(static_cast<uint64_t>(esp_timer_get_time()));
-        }
-        RunShutdown(ShutdownEndFor(*choice));
+        RunShutdown(ShutdownEndFor(*choice), true);
     }
 
     void RunPowerCycle() {

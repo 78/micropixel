@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
@@ -635,12 +636,20 @@ std::expected<void, device::PowerError> RemoteControlAgent::EnterLowPower(device
             sleep_requested_ = true;
         }
         NotifyTask(kWorkNetwork);
-        const auto result = power.EnterLowPower();
-        {
-            std::lock_guard lock(sleep_mutex_);
-            sleep_requested_ = false;
+        std::unique_lock lock(sleep_mutex_);
+        // An in-progress request can take its full timeout. Leave time to stop
+        // the transport once the worker returns to a sleep checkpoint.
+        constexpr auto kPauseTimeout = std::chrono::milliseconds(kRequestTimeoutMs + 3000U);
+        const bool paused = sleep_changed_.wait_for(lock, kPauseTimeout, [this] { return sleep_paused_; });
+        if (!paused) {
+            ESP_LOGW(kTag, "sleep deferred: remote transport has not paused");
         }
-        sleep_changed_.notify_one();
+        lock.unlock();
+        const auto result = paused ? power.EnterLowPower() : std::unexpected(device::PowerError::kSleepRejected);
+        lock.lock();
+        sleep_requested_ = false;
+        lock.unlock();
+        sleep_changed_.notify_all();
         return result;
     }
 #endif
@@ -2887,13 +2896,25 @@ void RemoteControlAgent::TaskMain() {
         }
     };
 
-    while (!shutdown_requested_) {
+    const auto pause_for_sleep = [&] {
 #if CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
-        {
-            std::unique_lock lock(sleep_mutex_);
+        std::unique_lock lock(sleep_mutex_);
+        if (sleep_requested_) {
+            lock.unlock();
+            close_transport();
+            lock.lock();
+            sleep_paused_ = true;
+            sleep_changed_.notify_all();
             sleep_changed_.wait(lock, [this] { return !sleep_requested_; });
+            sleep_paused_ = false;
+            return true;
         }
 #endif
+        return false;
+    };
+
+    while (!shutdown_requested_) {
+        (void)pause_for_sleep();
         Command command{};
         while (xQueueReceive(command_queue_, &command, 0U) == pdTRUE) {
             process_command(command);
@@ -2972,14 +2993,23 @@ void RemoteControlAgent::TaskMain() {
              font_download_->state.load(std::memory_order_acquire) ==
                  host::fonts::FontDownload::State::kDownloadRequested)) {
             if (identity.device_id[0] == '\0') (void)Bootstrap(client.get(), identity);
+            if (pause_for_sleep()) {
+                continue;
+            }
             if (identity.device_id[0] != '\0') {
                 if (!credential_refresh_attempted) {
                     credential_refresh_attempted = true;
                     (void)RefreshCredential(client.get(), identity);
                 }
+                if (pause_for_sleep()) {
+                    continue;
+                }
                 DownloadFont(client.get(), identity, *font_download_);
             } else
                 font_download_->state.store(host::fonts::FontDownload::State::kFailed, std::memory_order_release);
+        }
+        if (pause_for_sleep()) {
+            continue;
         }
         if (!snapshot.enabled) {
             const TickType_t now_ticks = xTaskGetTickCount();
@@ -3005,6 +3035,9 @@ void RemoteControlAgent::TaskMain() {
             }
             continue;
         }
+        if (pause_for_sleep()) {
+            continue;
+        }
         if (!credential_refresh_attempted) {
             credential_refresh_attempted = true;
             if (identity.device_id[0] != '\0') {
@@ -3012,6 +3045,9 @@ void RemoteControlAgent::TaskMain() {
             }
         }
 
+        if (pause_for_sleep()) {
+            continue;
+        }
         if (!control_stream) {
             Http3Request request{};
             request.method = "GET";
@@ -3021,7 +3057,13 @@ void RemoteControlAgent::TaskMain() {
             if (control_stream) {
                 control_stream->SetReadReadySink(TransportReady, this);
             }
+            if (pause_for_sleep()) {
+                continue;
+            }
             const int status = control_stream ? control_stream->GetStatus(kRequestTimeoutMs) : -1;
+            if (pause_for_sleep()) {
+                continue;
+            }
             if (status != 200) {
                 close_transport();
                 ESP_LOGW(kTag, "control stream request failed: status=%d", status);
@@ -3092,6 +3134,9 @@ void RemoteControlAgent::TaskMain() {
             (void)RefreshFirmwareRelease(client.get());
             controls_.RequestStoreCheck();
             next_firmware_check_ticks = xTaskGetTickCount() + kFirmwareCheckIntervalTicks;
+        }
+        if (pause_for_sleep()) {
+            continue;
         }
         perform_requested_firmware_update();
 

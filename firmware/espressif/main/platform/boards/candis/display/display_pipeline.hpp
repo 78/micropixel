@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 #include "esp_lcd_panel_interface.h"
 #include "esp_lv_adapter.h"
@@ -123,6 +124,7 @@ class CandisDisplayPipeline final : public lvgl::DisplayPipeline {
     // A single queued snapshot. The idle semaphore grants its ownership to the
     // producer again after transmission.
     UiWindow ui_window_{};
+    std::mutex ui_submit_lifetime_mutex_;
     StaticSemaphore_t ui_submit_idle_storage_{};
     SemaphoreHandle_t ui_submit_idle_{};
     TaskHandle_t ui_submit_task_{};

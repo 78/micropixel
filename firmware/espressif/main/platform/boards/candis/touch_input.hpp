@@ -101,6 +101,7 @@ class CandisTouchInput final : public device::Input {
     void Emit(uint8_t id, int32_t x, int32_t y, device::TouchPhase phase, int64_t timestamp_us);
     void DispatchLoop();
     void Deliver(const device::TouchSample& sample);
+    [[nodiscard]] bool QueueSample(const device::TouchSample& sample);
     void StopDispatch();
 
     const int32_t width_;

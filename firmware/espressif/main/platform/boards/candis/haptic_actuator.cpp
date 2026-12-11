@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "platform/boards/candis/haptic_actuator.hpp"
 
+#include <algorithm>
+
 #include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -168,7 +170,8 @@ void MotorActuator::WaitOutKick() {
         }
         // A newer request wakes the wait early; the caller re-reads it afterwards and
         // comes back here until the kick has lasted.
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(static_cast<uint32_t>(remaining_us + 999) / 1000));
+        const auto ticks = pdMS_TO_TICKS(static_cast<uint32_t>(remaining_us + 999) / 1000);
+        (void)ulTaskNotifyTake(pdTRUE, std::max<TickType_t>(1U, ticks));
     }
 }
 

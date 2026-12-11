@@ -33,7 +33,7 @@ class SensorPeripheral final : public device::SensorPeripheral {
     // Stops both channels and forgets the chip, so that a Dock that is pulled off does
     // not leave queued reads against a device that is no longer powered. The channels an
     // App keeps open stay subscribed and sample again once a Dock is mated back.
-    void Release();
+    [[nodiscard]] esp_err_t Release();
 
     [[nodiscard]] bool HasPendingSampling() const { return resumable_.HasPendingSubscriptions(); }
     void RetryPendingSampling() { resumable_.Resume(); }
@@ -62,6 +62,7 @@ class SensorPeripheral final : public device::SensorPeripheral {
     // started again when a Dock is mated back.
     ResumableSensorPeripheral resumable_{peripheral_, subscriptions_};
     // Set once the polled channels are prepared; a later Initialize() only re-adopts the chip.
+    bool release_pending_{};
     bool peripheral_ready_{};
 };
 

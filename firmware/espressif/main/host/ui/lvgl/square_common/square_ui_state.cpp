@@ -270,7 +270,8 @@ std::expected<void, host_ui::SystemUiError> SquareSystemUiState::ShowPowerMenu(h
     if (esp_lv_adapter_lock(-1) != ESP_OK) {
         return std::unexpected(host_ui::SystemUiError::kRenderFailed);
     }
-    power_menu_borrowed_pointer_ = root == nullptr;
+    // Leaving a settings page can keep its rendered root as a backdrop after unbinding input.
+    power_menu_borrowed_pointer_ = !input_router.HasTouchSink(this);
     SetHostPointerEnabledLocked(false);
     if (!power_menu_ui.ShowLocked(action_sheets, profile.system_page, lv_display_get_layer_top(display), action_sink,
                                   action_context)) {

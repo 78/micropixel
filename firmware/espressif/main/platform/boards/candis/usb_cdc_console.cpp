@@ -42,6 +42,7 @@ bool gUsbDriverInstalled{};
 bool gVfsRegistered{};
 bool gSleepSinkRegistered{};
 constexpr char kSleepSinkPath[] = "/dev/cdc-sleep";
+bool gSleepSuspensionPending{};
 bool gConsoleAttached{};
 std::atomic<transports::TinyUsbCdcLocalControl*> gLocalControl{};
 // esptool and a terminal that reopens the port after a wake both drive DTR/RTS through the
@@ -257,6 +258,7 @@ esp_err_t InitializeUsbCdcConsole() {
 }
 
 esp_err_t SuspendUsbCdcForSleep(transports::TinyUsbCdcLocalControl& local_control) {
+    gSleepSuspensionPending = true;
     local_control.SuspendInterface();
     if (gVfsRegistered) {
         // select() in the live network worker walks the VFS registry, including
@@ -277,6 +279,9 @@ esp_err_t SuspendUsbCdcForSleep(transports::TinyUsbCdcLocalControl& local_contro
 }
 
 esp_err_t ReinitializeUsbCdcAfterSleep(transports::TinyUsbCdcLocalControl& local_control) {
+    if (!gSleepSuspensionPending) {
+        return ESP_OK;
+    }
     gLocalControl.store(&local_control, std::memory_order_release);
     if (!gUsbDriverInstalled) {
         gIgnoreResetsUntilUs.store(esp_timer_get_time() + kRestartGuardUs, std::memory_order_release);
@@ -284,6 +289,7 @@ esp_err_t ReinitializeUsbCdcAfterSleep(transports::TinyUsbCdcLocalControl& local
     const esp_err_t status = AttachConsole();
     if (status == ESP_OK) {
         local_control.ResumeInterface();
+        gSleepSuspensionPending = false;
     }
     return status;
 }

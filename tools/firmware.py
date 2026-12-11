@@ -822,6 +822,7 @@ def _wait_for_rom_port(
     application_port: str,
     location: str,
     *,
+    application_mac: str | None = None,
     existing_rom_ports: frozenset[str] = frozenset(),
     timeout_seconds: float = 8.0,
 ) -> str:
@@ -835,12 +836,19 @@ def _wait_for_rom_port(
             and _claims(profile.rom_usb_products, info.product.casefold())
         }
         seen.update(candidates)
-        if len(seen) > 1:
-            raise FirmwareToolError("multiple new ROM ports appeared; pass --port for the intended download port")
         application_present = any(
             info.device == application_port and _claims(profile.application_usb_products, info.product.casefold())
             for info in ports
         )
+        if application_mac and not application_present:
+            matching = [
+                info.device for info in ports
+                if info.device in candidates and _factory_mac(info.serial_number) == application_mac
+            ]
+            if len(matching) == 1:
+                return matching[0]
+        if len(seen) > 1:
+            raise FirmwareToolError("multiple new ROM ports appeared; pass --port for the intended download port")
         # A physical location identifies the device as soon as it appears. Without
         # one, observe the whole handover so staggered arrivals are not resolved by order.
         remaining = deadline - time.monotonic()
@@ -947,7 +955,10 @@ def resolve_flash_port(
     application_mac = _factory_mac(selected.serial_number)
     print(f"==> Requesting USB automatic download on {port}", flush=True)
     _request_usb_auto_download(port)
-    rom_port = _wait_for_rom_port(profile, selected.device, selected.location, existing_rom_ports=existing_rom_ports)
+    rom_port = _wait_for_rom_port(
+        profile, selected.device, selected.location, application_mac=application_mac,
+        existing_rom_ports=existing_rom_ports,
+    )
     _verify_rom_identity(profile, rom_port, selected.location, application_mac, serial_port_infos())
     print(f"==> ROM port ready: {rom_port}", flush=True)
     return rom_port

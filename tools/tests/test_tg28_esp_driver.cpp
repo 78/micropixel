@@ -183,6 +183,21 @@ void ChargeCurrentWritesOnlyItsFieldAndOnlyOnChange() {
     WriteCountIs(3U, "only the accepted settings were written");
 }
 
+void SafetyTimerRoundTripsAllChargeDurations() {
+    FakeClearBus();
+    Tg28Esp pmu;
+    AttachAllowingProtection(pmu);
+    FakeSetRegister8(kAddress, kRegChargeProtection, 0x08U);
+    for (const uint16_t hours : {8U, 20U, 5U, 12U}) {
+        Check(pmu.SetSafetyTimer({.precharge_min = 50U, .charge_hr = hours, .charge_enabled = true}) == ESP_OK,
+              "set the charge timer");
+        micropixel::platform::drivers::Tg28EspSafetyTimer readback{};
+        Check(pmu.ReadSafetyTimer(readback) == ESP_OK, "read the charge timer");
+        Check(readback.charge_hr == hours && readback.charge_enabled, "charge timer duration round trips");
+        Check((FakeRegister8(kAddress, kRegChargeProtection) & 0x08U) != 0U, "REG67 bit 3 is preserved");
+    }
+}
+
 void ChargerSettingsDecodeFromTheDatasheetDefaults() {
     FakeClearBus();
     FakeSetRegister8(kAddress, kRegInputVoltageLimit, 0x06U);
@@ -391,6 +406,7 @@ void FineDcdcChangesStepAt1200Millivolts() {
     // 1201 mV and 1210 mV fall in the gap between the two steps.
     Check(pmu.SetRailMillivolts(Tg28EspRail::kDcdc2, 1210U) == ESP_ERR_INVALID_ARG, "1210 mV is not a DCDC2 step");
     Check(pmu.SetRailMillivolts(Tg28EspRail::kDcdc2, 1560U) == ESP_ERR_INVALID_ARG, "1560 mV is above DCDC2");
+    Check(pmu.SetRailMillivolts(Tg28EspRail::kDcdc2, 6320U) == ESP_ERR_INVALID_ARG, "DCDC2 code must not wrap");
     WriteCountIs(4U, "only the four accepted steps were written");
 }
 
@@ -653,6 +669,7 @@ void ProtectedOperationsNeedTheOptIn() {
         {"power-off", [](Tg28Esp& p) { return p.RequestPowerOff(); }},
         {"restart", [](Tg28Esp& p) { return p.RequestRestart(); }},
         {"gauge reset", [](Tg28Esp& p) { return p.ResetFuelGauge(); }},
+        {"BATFET", [](Tg28Esp& p) { return p.SetBatfetAtPowerOff(false); }},
         {"safety timer", [](Tg28Esp& p) { return p.SetSafetyTimer({.precharge_min = 50U, .charge_hr = 12U}); }},
         {"watchdog that cycles the rails",
          [](Tg28Esp& p) { return p.ConfigureWatchdog(64U, Tg28EspWatchdogAction::kPowerCycleRails); }},
@@ -677,7 +694,7 @@ void PowerControlSettingsSitBesideTheCommands() {
     // Off-discharge, PWROK restart, the 16 s key shut-down, and a power-off command bit.
     FakeSetRegister8(kAddress, kRegPowerControl, 0x37U);
     Tg28Esp pmu;
-    Attach(pmu);
+    AttachAllowingProtection(pmu);
     micropixel::platform::drivers::Tg28EspPowerControl control{};
     Check(pmu.ReadPowerControl(control) == ESP_OK, "read the power control");
     Check(control.off_discharge_enabled && control.pwrok_low_restarts && control.power_key_16s_shuts_down,
@@ -689,9 +706,9 @@ void PowerControlSettingsSitBesideTheCommands() {
           "bit 2 clears and both command bits are left as they were");
     bool enabled = false;
     FakeSetRegister8(kAddress, kRegBatfetControl, 0x08U);
-    Check(pmu.ReadBatfetOnWhenPoweredOff(enabled) == ESP_OK, "read the BATFET control");
+    Check(pmu.ReadBatfetAtPowerOff(enabled) == ESP_OK, "read the BATFET control");
     Check(enabled, "REG12 bit 3 keeps BATFET closed when powered off on battery");
-    Check(pmu.SetBatfetOnWhenPoweredOff(false) == ESP_OK, "open BATFET when powered off");
+    Check(pmu.SetBatfetAtPowerOff(false) == ESP_OK, "open BATFET when powered off");
     Check(FakeRegister8(kAddress, kRegBatfetControl) == 0x00U, "only bit 3 of REG12 changes");
 }
 
@@ -1304,6 +1321,7 @@ int main() {
     ChargeCurrentDecodesInItsTwoSteps();
     ChargeCurrentWritesOnlyItsFieldAndOnlyOnChange();
     ChargerSettingsDecodeFromTheDatasheetDefaults();
+    SafetyTimerRoundTripsAllChargeDurations();
     ReservedChargerCodesAreRejected();
     FuelGaugeReportsOnlyWhatTheModuleMeasured();
     GaugeConfigAndLevelsUseTheirOwnFields();

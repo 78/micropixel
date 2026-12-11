@@ -441,15 +441,22 @@ void CandisTouchInput::Emit(uint8_t id, int32_t x, int32_t y, device::TouchPhase
                                      .y = y,
                                      .pressure_per_mille = 1000U,
                                      .phase = phase};
+    (void)QueueSample(sample);
+}
+
+bool CandisTouchInput::QueueSample(const device::TouchSample& sample) {
     portENTER_CRITICAL(&sink_lock_);
     const TaskHandle_t task = sink_ == nullptr ? nullptr : dispatch_task_;
+    bool accepted = false;
     if (task != nullptr && !dispatch_overflow_) {
         dispatch_overflow_ = dispatch_queue_.Push(sample) == lvgl::HostPointerPushResult::kFull;
+        accepted = !dispatch_overflow_;
     }
     portEXIT_CRITICAL(&sink_lock_);
     if (task != nullptr) {
         xTaskNotifyGive(task);
     }
+    return accepted;
 }
 
 void CandisTouchInput::DispatchEntry(void* context) {
@@ -548,12 +555,11 @@ void CandisTouchInput::UnbindTouchSink(void* context) {
 }
 
 bool CandisTouchInput::InjectTouch(const device::TouchSample& sample) {
-    if (sample.x < 0 || sample.y < 0 || sample.x >= width_ || sample.y >= height_ ||
+    if (sample.id >= kContactSlots || sample.x < 0 || sample.y < 0 || sample.x >= width_ || sample.y >= height_ ||
         sample.pressure_per_mille > 1000U) {
         return false;
     }
-    Deliver(sample);
-    return true;
+    return QueueSample(sample);
 }
 
 }  // namespace micropixel::platform::candis

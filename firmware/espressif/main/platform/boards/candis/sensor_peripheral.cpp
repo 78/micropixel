@@ -26,6 +26,9 @@ SensorPeripheral::~SensorPeripheral() = default;
 
 esp_err_t SensorPeripheral::Initialize(i2c_master_bus_handle_t bus, buses::I2cExecutor& executor) {
     ESP_RETURN_ON_FALSE(bus != nullptr, ESP_ERR_INVALID_ARG, kTag, "no I2C bus for the inertial sensor");
+    if (release_pending_) {
+        ESP_RETURN_ON_ERROR(Release(), kTag, "release the previous BMI270 handle");
+    }
     executor_ = &executor;
     // The Bosch API loads its configuration file over I2C, so the probe runs on the
     // shared worker and no other bus traffic interleaves with it.
@@ -61,22 +64,22 @@ esp_err_t SensorPeripheral::Initialize(i2c_master_bus_handle_t bus, buses::I2cEx
     return ESP_OK;
 }
 
-void SensorPeripheral::Release() {
+esp_err_t SensorPeripheral::Release() {
     if (executor_ == nullptr) {
-        return;
+        return ESP_OK;
     }
     // Both channels stop first: their sampling jobs borrow the device that is about to be
     // forgotten, and the bus owner forgets it after them. What stays is the subscriptions:
     // the App's handles outlive the Dock, and a Dock that is mated again resumes them.
     resumable_.Detach();
     if (!inertial_.available()) {
-        return;
+        return ESP_OK;
     }
     // The driver object is rebuilt in place on the bus owner: its destructor detaches
     // the I2C device, and the fresh one reports the chip as absent until Initialize()
     // adopts it again. The vector drivers reference the object, not a copy, so they
     // keep working; the shared driver itself needs no release API.
-    (void)executor_->Invoke(
+    const esp_err_t status = executor_->Invoke(
         buses::I2cExecutor::Priority::kNormal,
         [](void* context) {
             auto* inertial = static_cast<drivers::Bmi270*>(context);
@@ -85,6 +88,8 @@ void SensorPeripheral::Release() {
             return ESP_OK;
         },
         &inertial_);
+    release_pending_ = status != ESP_OK;
+    return status;
 }
 
 int32_t SensorPeripheral::GetInfo(device::PeripheralChannelId channel, micropixel_sensor_info_t& info_out) const {

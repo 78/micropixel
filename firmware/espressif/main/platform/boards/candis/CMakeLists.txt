@@ -62,36 +62,8 @@ if(CONFIG_SPIRAM AND candis_idf_version MATCHES "(^|g)812f3e9[0-9a-f]*(-dirty)?$
         "-include" "${CMAKE_CURRENT_LIST_DIR}/psram_sleep_clock.h")
     set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/platform.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
         MICROPIXEL_CANDIS_RETAIN_PSRAM_CLOCK=1)
-endif()
-
-# The pinned 1.6.2 client force-deletes its worker on a timed-out join.
-# Limit the adapter to its client sources; other FreeRTOS and VFS callers keep
-# their normal wait semantics. Handshake cleanup also runs while the board is awake.
-if(CONFIG_MICROPIXEL_REMOTE_CONTROL_AGENT)
-    list(APPEND micropixel_sources "platform/boards/candis/http3_stop.cpp")
-    idf_component_get_property(http3_lib 78__esp-http3 COMPONENT_LIB)
-    # The client archive uses these board hooks even when the sleep entry has
-    # no reference to Http3StopMutex. Pull their object from the main archive.
-    target_link_options(${http3_lib} INTERFACE "LINKER:-u,candis_http3_wait_bits")
-    idf_component_get_property(http3_dir 78__esp-http3 COMPONENT_DIR)
-    # Keep the managed sources pristine. The event loop must be able to acquire
-    # the connection mutex while the owner joins it after a failed handshake.
-    set(upstream_client "${http3_dir}/src/client/http3_async_client.cc")
-    set(patch_dir "${CMAKE_CURRENT_BINARY_DIR}/candis_http3")
-    set(handshake_patch "${CMAKE_CURRENT_LIST_DIR}/http3_handshake.patch")
-    configure_file("${upstream_client}" "${patch_dir}/http3_async_client.cc" COPYONLY)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${handshake_patch}")
-    find_package(Git REQUIRED)
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
-                            "${GIT_EXECUTABLE}" apply --no-index -- "${handshake_patch}"
-                    WORKING_DIRECTORY "${patch_dir}" COMMAND_ERROR_IS_FATAL ANY)
-    get_target_property(http3_sources ${http3_lib} SOURCES)
-    list(REMOVE_ITEM http3_sources "${upstream_client}")
-    set_property(TARGET ${http3_lib} PROPERTY SOURCES "${http3_sources};${patch_dir}/http3_async_client.cc")
-    set(candis_http3_units "${patch_dir}/http3_async_client.cc"
-                           "${http3_dir}/src/client/http3_async_scheduler.cc")
-    set_property(SOURCE ${candis_http3_units} TARGET_DIRECTORY ${http3_lib} APPEND PROPERTY
-        COMPILE_OPTIONS "-include" "${CMAKE_CURRENT_LIST_DIR}/http3_stop_hooks.h")
+elseif(CONFIG_SPIRAM)
+    message(WARNING "Candis: PSRAM sleep clock retention is unverified on ESP-IDF ${candis_idf_version}")
 endif()
 
 idf_component_get_property(candis_lvgl_lib lvgl__lvgl COMPONENT_LIB)

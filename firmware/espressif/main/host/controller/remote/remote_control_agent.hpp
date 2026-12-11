@@ -192,6 +192,7 @@ class RemoteControlAgent final {
     std::mutex sleep_mutex_;
     std::condition_variable sleep_changed_;
     bool sleep_requested_{};
+    bool sleep_paused_{};
 #endif
     mutable std::mutex model_mutex_;
     FirmwareOperationGate firmware_operations_{};

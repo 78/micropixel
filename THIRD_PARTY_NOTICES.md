@@ -19,9 +19,9 @@ files are present in that directory.
 
 ## esp-http3
 
-The Candis build patches its private build copy of the Apache-2.0 licensed esp-http3 1.6.2 client.
-The client owner reconnects and releases the connection mutex before joining the event loop.
-[Upstream client](https://github.com/78/esp-http3) · [Candis patch](firmware/espressif/main/platform/boards/candis/http3_handshake.patch).
+MicroPixel uses the [upstream esp-http3 client](https://github.com/78/esp-http3) at version 1.6.2
+under the Apache-2.0 license. The version is pinned in the
+[firmware component manifest](firmware/espressif/main/idf_component.yml).
 
 ## ESP-IoT-Solution
 
