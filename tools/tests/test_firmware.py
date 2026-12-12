@@ -58,6 +58,7 @@ class FirmwareProfileTest(unittest.TestCase):
                 "szpi-esp32s3",
                 "m5stack-cores3",
                 "sensecap-watcher",
+                "wio-tracker-l2",
             },
         )
         self.assertTrue(self.profiles["metalio-claw4"].flash)

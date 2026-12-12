@@ -232,13 +232,9 @@ menu "MicroPixel board backends"
         bool "Seeed Studio Wio Tracker L2"
         depends on IDF_TARGET_ESP32S3
         help
-            Bring up the Seeed Studio Wio Tracker L2's 240x320 NV3031B QSPI
-            panel (rotated to a 320x240 landscape Host UI through
-            esp_lv_adapter), GT911 touch on the shared control I2C bus, the
-            PCA9535 IO expander that switches every peripheral rail, and the
-            LP5814 I2C backlight driver. Audio (ES8311 + ES7243E), the
-            ADS1115 battery monitor, the SD card, LoRa and GNSS stay outside
-            this board profile until their milestones.
+            Use the NV3031B QSPI panel in 320x240 landscape, GT911 touch,
+            PCA9535-controlled rails and LP5814 backlight. Register ES8311
+            audio output and ADS1115 battery sensing when available.
 
     config MICROPIXEL_BOARD_NULL
         bool "Null board"

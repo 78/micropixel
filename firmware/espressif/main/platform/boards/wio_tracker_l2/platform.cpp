@@ -25,10 +25,6 @@
 #include "platform/wifi/wifi_manager.hpp"
 #include "work/task_policy.hpp"
 
-// Wio Tracker L2 board port, first bring-up milestone (power tree, display,
-// touch, Wi-Fi). Audio (ES8311 + ES7243E), battery (ADS1115), SD storage and
-// Grove sensors are deliberately absent until their milestones; the Board
-// publishes only what actually initialized.
 namespace micropixel::platform {
 namespace {
 

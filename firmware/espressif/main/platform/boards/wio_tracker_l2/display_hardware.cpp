@@ -15,21 +15,17 @@
 #include "platform/boards/wio_tracker_l2/board_config.hpp"
 #include "platform/boards/wio_tracker_l2/board_hardware.hpp"
 
-// The NV3031B is a 240x320 portrait panel with its own GRAM behind a QSPI
-// link. The Host UI runs landscape 320x240; the rotation happens in
-// esp_lv_adapter (ROTATE_90) rather than in the panel, because this copy of
-// the NV3031B driver does not implement the swap_xy panel op that panel-side
-// rotation would need. The GT911 reports in the panel's portrait frame and
-// is transposed by its own driver flags.
+// The panel maps the 320x240 landscape framebuffer into its portrait GRAM
+// using MADCTL. The GT911 maps touch coordinates separately.
 namespace micropixel::platform::wio_tracker_l2 {
 namespace {
 
 constexpr char kTag[] = "wio_tracker_l2_display";
 constexpr spi_host_device_t kLcdSpiHost = SPI3_HOST;
 
-// One flush is a partial band across the physical panel width.
+// Each LVGL flush spans up to one full landscape band.
 constexpr size_t kLcdTransferBytes =
-    static_cast<size_t>(board::kDisplayWidth) * CONFIG_MICROPIXEL_LVGL_PARTIAL_BUFFER_HEIGHT * 2U;
+    static_cast<size_t>(esp32_s3_common::kWidth) * CONFIG_MICROPIXEL_LVGL_PARTIAL_BUFFER_HEIGHT * 2U;
 
 void ReleaseDisplayHardware(esp32_s3_common::Landscape320State& state, bool bus_initialized) {
     if (state.panel != nullptr) {
@@ -87,13 +83,10 @@ esp_err_t InitializeDisplayHardware(BoardHardware& hardware, esp32_s3_common::La
         return status;
     }
 
-    nv3031b_vendor_config_t vendor_config{};
-    vendor_config.flags.use_qspi_interface = 1;
     esp_lcd_panel_dev_config_t panel_config{};
     panel_config.reset_gpio_num = GPIO_NUM_NC;  // reset lives on the expander
     panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
     panel_config.bits_per_pixel = 16;
-    panel_config.vendor_config = &vendor_config;
     status = esp_lcd_new_panel_nv3031b(state.panel_io, &panel_config, &state.panel);
     if (status == ESP_OK) {
         // The hardware reset already ran in the board power sequence; the

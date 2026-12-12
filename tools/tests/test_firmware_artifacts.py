@@ -26,8 +26,11 @@ class FirmwareArtifacts(unittest.TestCase):
             'firmware/espressif/main/platform/boards/esp32-s3-box-3/platform.cpp',
         ]), {'esp-box-3'})
         self.assertEqual(self.selected_profiles([
+            'firmware/espressif/main/platform/boards/wio_tracker_l2/platform.cpp',
+        ]), {'wio-tracker-l2'})
+        self.assertEqual(self.selected_profiles([
             'firmware/espressif/main/platform/boards/esp32-s3-common/display.cpp',
-        ]), {'esp-box-3', 'szpi-esp32s3', 'm5stack-cores3', 'sensecap-watcher'})
+        ]), {'esp-box-3', 'szpi-esp32s3', 'm5stack-cores3', 'sensecap-watcher', 'wio-tracker-l2'})
 
     def test_pr_shared_host_inputs_cover_all_release_boards(self):
         for path in ('firmware/espressif/main/platform/transports/log_output_lock.hpp',
@@ -37,7 +40,7 @@ class FirmwareArtifacts(unittest.TestCase):
                      'tools/generate_builtin_fonts.py', 'tools/ci/firmware-sources.json',
                      '.github/workflows/pr-build.yml'):
             with self.subTest(path=path):
-                self.assertEqual(self.selected_profiles([path]), set(SOURCES['profiles']))
+                self.assertEqual(self.selected_profiles([path]), set(SOURCES['profiles']) | {'wio-tracker-l2'})
 
     def test_pr_docs_and_guest_changes_do_not_require_host_builds(self):
         self.assertEqual(select(['README.md', 'docs/development/flashing.zh-CN.md',
@@ -50,7 +53,7 @@ class FirmwareArtifacts(unittest.TestCase):
         self.assertEqual(self.selected_profiles(['tools/s31.sh']), {'esp-mosaico'})
         self.assertEqual(self.selected_profiles(['firmware/espressif/sdkconfig.s3-watcher.defaults']),
                          {'sensecap-watcher'})
-        self.assertEqual(self.selected_profiles(['firmware/espressif/sdkconfig.defaults']), set(SOURCES['profiles']))
+        self.assertEqual(self.selected_profiles(['firmware/espressif/sdkconfig.defaults']), set(SOURCES['profiles']) | {'wio-tracker-l2'})
 
     def test_empty_pr_plan_skips_compilation_with_valid_matrix_output(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -65,6 +68,7 @@ class FirmwareArtifacts(unittest.TestCase):
     def test_store_capacity_comes_from_board_profile_not_chip(self):
         self.assertEqual(app_store_mib('sensecap-watcher'), 24)
         self.assertEqual(app_store_mib('szpi-esp32s3'), 8)
+        self.assertEqual(app_store_mib('wio-tracker-l2'), 8)
         self.assertEqual(guest_store_sizes('xtensa'), [8, 24])
         self.assertEqual(guest_store_sizes('riscv32-ilp32f'), [8, 24])
 

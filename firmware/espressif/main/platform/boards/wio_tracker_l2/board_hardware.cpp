@@ -48,8 +48,8 @@ constexpr uint8_t kLp5814RegMaxCurrent = 0x01U;     // bit0: 0 = 25.5 mA range
 constexpr uint8_t kLp5814RegEnableControl = 0x02U;  // LED 0-3 enables
 constexpr uint8_t kLp5814RegDimMode = 0x04U;
 constexpr uint8_t kLp5814RegEngineMode = 0x05U;
-constexpr uint8_t kLp5814RegUpdate = 0x0FU;  // write 0x55 to latch
-constexpr uint8_t kLp5814RegLed0Dc = 0x14U;  // +0..3 per channel
+constexpr uint8_t kLp5814RegUpdate = 0x0FU;   // write 0x55 to latch
+constexpr uint8_t kLp5814RegLed0Dc = 0x14U;   // +0..3 per channel
 constexpr uint8_t kLp5814RegLed0Pwm = 0x18U;  // +0..3 per channel
 
 esp_err_t WriteRegister(i2c_master_dev_handle_t device, uint8_t address, uint8_t value) {
@@ -213,9 +213,7 @@ esp_err_t BoardHardware::ExpanderSetPin(uint8_t pin, bool level) const {
     return ExpanderWrite(reg, next);
 }
 
-esp_err_t BoardHardware::Lp5814Write(uint8_t reg, uint8_t value) const {
-    return WriteRegister(backlight_, reg, value);
-}
+esp_err_t BoardHardware::Lp5814Write(uint8_t reg, uint8_t value) const { return WriteRegister(backlight_, reg, value); }
 
 esp_err_t BoardHardware::Lp5814InitSequence() {
     // Same register sequence as the vendor BSP: chip enable, 25.5 mA range,

@@ -292,7 +292,7 @@
       "firmware/espressif/sdkconfig.s3.defaults",
       "firmware/espressif/sdkconfig.s3-wio-l2.defaults"
     ],
-    "app_store_size": "0x1800000",
+    "app_store_size": "0x800000",
     "port_env": "WIO_L2_S3_PORT",
     "baud_env": "WIO_L2_S3_BAUD",
     "default_baud": 921600,

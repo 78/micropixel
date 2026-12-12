@@ -21,9 +21,7 @@
 namespace micropixel::platform::wio_tracker_l2::board {
 
 // --- Display: NV3031B, 240x320 portrait panel, QSPI on SPI3_HOST ---
-// The panel is physically portrait; the Host UI runs landscape 320x240 and
-// esp_lv_adapter rotates (ROTATE_90), because this copy of the NV3031B
-// driver does not implement the panel-level swap_xy op.
+// Native touch coordinates are portrait. MADCTL rotates the display to 320x240.
 inline constexpr int32_t kDisplayWidth = 240;
 inline constexpr int32_t kDisplayHeight = 320;
 inline constexpr gpio_num_t kLcdPclk = GPIO_NUM_42;
@@ -54,19 +52,19 @@ inline constexpr uint32_t kControlI2cClockHz = 400000U;
 // A2A1A0 strapped to 001 -> 7-bit address 0x21. Pin indices use the vendor
 // naming where 0-7 are port 0 and 8-15 are port 1.
 inline constexpr uint8_t kIoExpanderI2cAddress = 0x21U;
-inline constexpr uint8_t kExpanderPinWakeupButton = 0;  /* input  */
-inline constexpr uint8_t kExpanderPinIic0Int = 1;       /* input  */
-inline constexpr uint8_t kExpanderPinSdDetect = 2;      /* input  */
-inline constexpr uint8_t kExpanderPinTouchInt = 3;      /* input  */
-inline constexpr uint8_t kExpanderPinCodecEn = 4;       /* audio codec rails   */
-inline constexpr uint8_t kExpanderPinLcdEn = 5;         /* LCD + LP5814 power  */
-inline constexpr uint8_t kExpanderPinLcdRst = 6;        /* LCD reset, active low */
+inline constexpr uint8_t kExpanderPinWakeupButton = 0; /* input  */
+inline constexpr uint8_t kExpanderPinIic0Int = 1;      /* input  */
+inline constexpr uint8_t kExpanderPinSdDetect = 2;     /* input  */
+inline constexpr uint8_t kExpanderPinTouchInt = 3;     /* input  */
+inline constexpr uint8_t kExpanderPinCodecEn = 4;      /* audio codec rails   */
+inline constexpr uint8_t kExpanderPinLcdEn = 5;        /* LCD + LP5814 power  */
+inline constexpr uint8_t kExpanderPinLcdRst = 6;       /* LCD reset, active low */
 inline constexpr uint8_t kExpanderPinGroveEn = 7;
-inline constexpr uint8_t kExpanderPinTouchRst = 8;      /* GT911 reset, active low */
+inline constexpr uint8_t kExpanderPinTouchRst = 8; /* GT911 reset, active low */
 inline constexpr uint8_t kExpanderPinGnssRst = 9;
 inline constexpr uint8_t kExpanderPinUserLed = 10;
-inline constexpr uint8_t kExpanderPinOtgEn = 11;        /* USB OTG 5V boost, keep OFF */
-inline constexpr uint8_t kExpanderPinPaEn = 12;         /* NS4150B PA enable */
+inline constexpr uint8_t kExpanderPinOtgEn = 11; /* USB OTG 5V boost, keep OFF */
+inline constexpr uint8_t kExpanderPinPaEn = 12;  /* NS4150B PA enable */
 inline constexpr uint8_t kExpanderPinGnssEn = 13;
 inline constexpr uint8_t kExpanderPinSdPower = 14;
 inline constexpr uint8_t kExpanderPinBatteryAdcEn = 15;

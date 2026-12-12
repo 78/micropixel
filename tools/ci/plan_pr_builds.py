@@ -6,12 +6,14 @@ import json
 import os
 import subprocess
 
-from plan_hosts import MATRIX
+from plan_hosts import MATRIX as RELEASE_MATRIX
 from firmware_artifacts import PROFILES, ROOT
 
+MATRIX = [*RELEASE_MATRIX, dict(profile='wio-tracker-l2', chip='esp32s3', wrapper='s3.sh build-host wio')]
 BOARD_ROOT = 'firmware/espressif/main/platform/boards/'
 BOARDS = {entry['profile']: entry['profile'] for entry in MATRIX}
 BOARDS['esp32-s3-box-3'] = BOARDS.pop('esp-box-3')
+BOARDS['wio_tracker_l2'] = BOARDS.pop('wio-tracker-l2')
 S3 = {entry['profile'] for entry in MATRIX if entry['chip'] == 'esp32s3'}
 WRAPPERS = {'tools/p4.sh': {'metalio-claw4'}, 'tools/s31.sh': {'esp-mosaico'}, 'tools/s3.sh': S3}
 
