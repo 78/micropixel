@@ -6,6 +6,18 @@
 Apps use a C++23 SDK for graphics, input, audio, storage, and sensors, without depending on a board-specific SDK.
 The firmware manages hardware, app isolation, and the system UI.
 
+## MicroPixel on real devices
+
+| App Hall | Juicy Tilt |
+| --- | --- |
+| <img src="docs/images/runtime/app-hall.jpg" alt="Five boards showing installed apps in the MicroPixel App Hall" width="400"> | <img src="docs/images/runtime/juicy-tilt.jpg" alt="Three devices running the same Juicy Tilt game" width="400"> |
+| Browse and launch installed apps. | The same tilt-controlled maze game running on three boards. |
+
+| Maze Evil | 3D globe |
+| --- | --- |
+| <img src="docs/images/runtime/maze-evil.jpg" alt="Maze Evil gameplay showing a first-person maze and touch controls" width="400"> | <img src="docs/images/runtime/3d-globe.jpg" alt="A globe with flowers rendered on a Metalio-Claw4 display" width="400"> |
+| A first-person game with on-screen touch controls. | A globe rendered with the SDK's SphereView API. |
+
 ## Hardware
 
 | Chip | Board |

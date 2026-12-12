@@ -6,6 +6,18 @@
 应用通过 C++23 SDK 使用图形、输入、音频、存储和传感器，无需依赖板级 SDK。
 固件负责硬件管理、应用隔离和系统界面。
 
+## 真机运行画面
+
+| 应用大厅 | Juicy Tilt |
+| --- | --- |
+| <img src="docs/images/runtime/app-hall.jpg" alt="五块开发板上的 MicroPixel 应用大厅，屏幕上显示已安装的应用" width="400"> | <img src="docs/images/runtime/juicy-tilt.jpg" alt="三台设备运行同一款 Juicy Tilt 游戏" width="400"> |
+| 浏览并启动已安装的应用。 | 三块开发板运行同一款重力滚球游戏，倾斜设备即可控制小球。 |
+
+| Maze Evil | 3D 地球 |
+| --- | --- |
+| <img src="docs/images/runtime/maze-evil.jpg" alt="Maze Evil 的第一人称迷宫画面和触控按钮" width="400"> | <img src="docs/images/runtime/3d-globe.jpg" alt="Metalio-Claw4 屏幕上渲染的 3D 地球，地表点缀着花朵" width="400"> |
+| 通过屏幕触控操作的第一人称游戏。 | 使用 SDK 的 SphereView 接口渲染的地球。 |
+
 ## 支持硬件
 
 | 芯片 | 开发板 |
