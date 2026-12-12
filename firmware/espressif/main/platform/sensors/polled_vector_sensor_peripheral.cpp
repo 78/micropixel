@@ -46,17 +46,32 @@ esp_err_t PolledVectorSensorPeripheral::Initialize(buses::I2cExecutor& executor)
         if (!channel.driver_.available()) {
             continue;
         }
-        esp_timer_create_args_t arguments{};
-        arguments.callback = TimerExpired;
-        arguments.arg = &channel;
-        arguments.dispatch_method = ESP_TIMER_TASK;
-        arguments.name = channel.timer_name_;
-        arguments.skip_unhandled_events = true;
-        if (esp_timer_create(&arguments, &channel.timer_) != ESP_OK) {
+        if (PrepareTimer(channel) != ESP_OK) {
             ESP_LOGW(log_tag_, "%s timer unavailable", channel.timer_name_);
         }
     }
     return ESP_OK;
+}
+
+esp_err_t PolledVectorSensorPeripheral::PrepareTimer(Channel& channel) {
+    if (channel.timer_.load() != nullptr) {
+        return ESP_OK;
+    }
+    esp_timer_create_args_t arguments{};
+    arguments.callback = TimerExpired;
+    arguments.arg = &channel;
+    arguments.dispatch_method = ESP_TIMER_TASK;
+    arguments.name = channel.timer_name_;
+    arguments.skip_unhandled_events = true;
+    esp_timer_handle_t timer{};
+    const esp_err_t status = esp_timer_create(&arguments, &timer);
+    if (status == ESP_OK) {
+        esp_timer_handle_t empty{};
+        if (!channel.timer_.compare_exchange_strong(empty, timer)) {
+            (void)esp_timer_delete(timer);
+        }
+    }
+    return status;
 }
 
 PolledVectorSensorPeripheral::Channel* PolledVectorSensorPeripheral::FindChannel(
@@ -114,8 +129,17 @@ void PolledVectorSensorPeripheral::ResetCache(Channel& channel) {
 
 int32_t PolledVectorSensorPeripheral::Start(device::PeripheralChannelId channel, uint32_t interval_us) {
     Channel* entry = FindChannel(channel);
-    if (entry == nullptr || !entry->driver_.available() || entry->timer_ == nullptr || executor_ == nullptr) {
+    if (entry == nullptr || !entry->driver_.available() || executor_ == nullptr) {
         return MICROPIXEL_STATUS_NOT_FOUND;
+    }
+    if (entry->timer_.load() == nullptr) {
+        if (missing_timer_ != MissingTimer::kRetryOnStart) {
+            return MICROPIXEL_STATUS_NOT_FOUND;
+        }
+        const esp_err_t timer = PrepareTimer(*entry);
+        if (timer != ESP_OK) {
+            return timer == ESP_ERR_NO_MEM ? MICROPIXEL_STATUS_RESOURCE_EXHAUSTED : MICROPIXEL_STATUS_INTERNAL;
+        }
     }
     if (Quiesce(*entry) != ESP_OK) {
         return MICROPIXEL_STATUS_INTERNAL;

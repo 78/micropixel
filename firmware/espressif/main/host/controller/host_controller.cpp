@@ -4,10 +4,12 @@
 #include <array>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <string_view>
@@ -945,6 +947,132 @@ TickType_t RemoteAwareTimeout(TickType_t timeout, const RemoteCommandPump* comma
 bool RunWifiSettings(host_ui::SystemShell& shell, device::Wifi& wifi, device::Cellular& cellular,
                      host_ui::StatusLayerModel& status_model, RemoteCommandPump* command_pump);
 
+[[nodiscard]] constexpr host_power::ShutdownEnd ShutdownEndFor(host_ui::PowerMenuChoice choice) {
+    switch (choice) {
+        case host_ui::PowerMenuChoice::kRestart:
+            return host_power::ShutdownEnd::kRestart;
+        case host_ui::PowerMenuChoice::kTransportMode:
+            return host_power::ShutdownEnd::kTransportMode;
+        case host_ui::PowerMenuChoice::kPowerOff:
+            break;
+    }
+    return host_power::ShutdownEnd::kPowerOff;
+}
+
+[[nodiscard]] constexpr const char* ShutdownEndText(host_power::ShutdownEnd end) {
+    switch (end) {
+        case host_power::ShutdownEnd::kTransportMode:
+            return "transport mode";
+        case host_power::ShutdownEnd::kRestart:
+            return "restart";
+        case host_power::ShutdownEnd::kPowerOff:
+            break;
+    }
+    return "power-off";
+}
+
+// The power menu of a long press of the power key, a modal loop like the status layer:
+// with an App on the screen the App is suspended for the time the menu is up and resumed
+// unless the choice ends the run. Returns the choice, or nullopt when the menu was
+// dismissed or could not be shown. A click of the key while the menu is up closes it
+// instead of putting the board to sleep.
+// A firmware update rules over every entry and every choice: the menu does not open while
+// one runs, and a choice that arrives after one started behind the menu ends the menu
+// without being acted on. Off, restart and transport mode in the middle of an update
+// would cut it short. Checked here, so that the Hall behind an App and the Hall without
+// one get the same answer.
+// RunPowerMenuLoop: named apart from the member that applies its result.
+[[nodiscard]] std::optional<host_ui::PowerMenuChoice> RunPowerMenuLoop(
+    host_ui::SystemShell& shell, AppController* controller, remote_control::RemoteControlAgent& remote_control,
+    std::unique_lock<std::mutex>& shutdown_reservation, RemoteCommandPump* command_pump = nullptr) {
+    if (FirmwareUpdateInProgress(remote_control.Snapshot().firmware_update_state)) {
+        ESP_LOGW(kTag, "power menu ignored while firmware update is in progress");
+        return std::nullopt;
+    }
+    shell.NotifyUserActivity();
+    if (controller != nullptr && controller->state() != AppLifecycleState::kSuspended) {
+        const auto suspend_result = controller->Suspend(pdMS_TO_TICKS(500));
+        if (!suspend_result) {
+            ESP_LOGE(kTag, "failed to suspend App for the power menu: error=%u",
+                     static_cast<unsigned>(suspend_result.error()));
+            return std::nullopt;
+        }
+        shell.StopWatchingGuestActions();
+    }
+    const auto show_result = shell.ShowPowerMenu();
+    if (!show_result) {
+        ESP_LOGW(kTag, "could not show the power menu: error=%u", static_cast<unsigned>(show_result.error()));
+        if (controller != nullptr) {
+            (void)controller->Resume();
+            shell.WatchGuestActions();
+        }
+        return std::nullopt;
+    }
+    std::optional<host_ui::PowerMenuChoice> choice;
+    for (;;) {
+        // The menu is modal: Remote Control keeps being served behind it, and neither a
+        // power transition nor an update may unwind it. An active input sequence also
+        // needs the periodic timeout, or its next step waits for a key press that the
+        // menu keeps from arriving. A caller without a pump keeps its previous behaviour.
+        const auto action = shell.PollAction(RemoteAwareTimeout(portMAX_DELAY, command_pump));
+        if (command_pump != nullptr) {
+            (void)command_pump->Process(true);
+        }
+        if (!action.has_value()) {
+            continue;
+        }
+        if (action->type == host_ui::SystemUiActionType::kPowerMenuSelection) {
+            if (action->value <= static_cast<uint32_t>(host_ui::PowerMenuChoice::kTransportMode)) {
+                auto reservation = remote_control.TryReserveFirmwareOperation();
+                if (!reservation || FirmwareUpdateInProgress(remote_control.Snapshot().firmware_update_state)) {
+                    ESP_LOGW(kTag, "power menu choice ignored while firmware update is in progress");
+                } else {
+                    shutdown_reservation = std::move(reservation);
+                    choice = static_cast<host_ui::PowerMenuChoice>(action->value);
+                }
+            }
+            break;
+        }
+        if (action->type == host_ui::SystemUiActionType::kDismissPowerMenu ||
+            action->type == host_ui::SystemUiActionType::kPowerOffRequested) {
+            // A power-off requested from elsewhere, the idle timeout for one, waits for
+            // the menu and is then found pending by the loop that called.
+            break;
+        }
+        if (action->type == host_ui::SystemUiActionType::kPowerButtonPressed) {
+            (void)shell.ConsumePowerButtonPressed();
+            break;
+        }
+        if (action->type == host_ui::SystemUiActionType::kPowerLongPress) {
+            (void)shell.ConsumePowerLongPress();
+            break;
+        }
+    }
+    shell.DismissPowerMenu();
+    if (controller == nullptr || choice.has_value() || shell.PowerTransitionRequested()) {
+        return choice;
+    }
+    const auto resume_result = controller->Resume();
+    if (!resume_result) {
+        ESP_LOGE(kTag, "failed to resume App after the power menu: error=%u",
+                 static_cast<unsigned>(resume_result.error()));
+        (void)controller->RequestStop();
+        return std::nullopt;
+    }
+    shell.WatchGuestActions();
+    return std::nullopt;
+}
+
+// For the loops that run without an App in the foreground: the menu, then its choice.
+void RunPowerMenuWithoutApp(host_ui::SystemShell& shell, device::Power& power, HostPowerStateMachine& power_state,
+                            remote_control::RemoteControlAgent& remote_control) {
+    std::unique_lock<std::mutex> shutdown_reservation;
+    const auto choice = RunPowerMenuLoop(shell, nullptr, remote_control, shutdown_reservation);
+    if (choice.has_value()) {
+        host_power::RunBasicShutdownFor(shell, power, power_state, remote_control, ShutdownEndFor(*choice));
+    }
+}
+
 bool RunStatusLayer(host_ui::SystemShell& shell, AppController* controller, device::Battery& battery,
                     device::Wifi& wifi, device::Cellular& cellular, host_ui::StatusLayerModel& model,
                     const runtime::InstalledAppCatalog& catalog, host_ui::SystemSettingsStore& settings_store,
@@ -1298,6 +1426,10 @@ bool RunFirmwareUpdate(host_ui::SystemShell& shell, remote_control::RemoteContro
             }
             shell.LeaveSystemInformation();
             return true;
+        }
+        if (shell.PowerLongPressPending()) {
+            // The power menu has no place over a firmware download.
+            (void)shell.ConsumePowerLongPress();
         }
         if (!FirmwareUpdateInProgress(remote_model.firmware_update_state) && command_pump != nullptr &&
             command_pump->Process()) {
@@ -2084,9 +2216,13 @@ void RunUnavailableHall(host_ui::SystemShell& shell, host::network::Network& net
                 shell.NotifyPowerCycleCompleted();
                 ESP_LOGW(kTag, "power button ignored while firmware update is in progress");
             } else {
-                host_power::RunBasicPowerCycle(shell, status_model, power, power_state);
+                host_power::RunBasicPowerCycle(shell, status_model, power, power_state, &remote_control);
             }
             power_pump.unwind_requested = false;
+        }
+        if (shell.PowerLongPressPending()) {
+            (void)shell.ConsumePowerLongPress();
+            RunPowerMenuWithoutApp(shell, power, power_state, remote_control);
         }
         if (FirmwareUpdateInProgress(remote_control.Snapshot().firmware_update_state)) {
             (void)RunFirmwareUpdate(shell, remote_control, &power_pump);
@@ -2112,8 +2248,13 @@ void RunUnavailableHall(host_ui::SystemShell& shell, host::network::Network& net
                 break;
             }
             if (shell.PowerButtonPressed()) {
-                host_power::RunBasicPowerCycle(shell, status_model, power, power_state);
+                host_power::RunBasicPowerCycle(shell, status_model, power, power_state, &remote_control);
                 power_pump.unwind_requested = false;
+                break;
+            }
+            if (shell.PowerLongPressPending()) {
+                (void)shell.ConsumePowerLongPress();
+                RunPowerMenuWithoutApp(shell, power, power_state, remote_control);
                 break;
             }
             const int64_t now_us = esp_timer_get_time();
@@ -2254,6 +2395,11 @@ class ActiveHost final {
             }
             if (shell_.PowerButtonPressed()) {
                 RunPowerCycle();
+                continue;
+            }
+            if (shell_.PowerLongPressPending()) {
+                (void)shell_.ConsumePowerLongPress();
+                RunPowerMenu();
                 continue;
             }
             switch (state_) {
@@ -3525,16 +3671,22 @@ class ActiveHost final {
         next_performance_sample_us = esp_timer_get_time() + kPerformanceSamplePeriodUs;
     }
 
-    void RunShutdown() {
-        if (!shell_.PowerOffRequested() || !power_state_.BeginShutdown()) {
-            return;
-        }
-        if (!shell_.ConsumePowerOffRequested()) {
-            power_state_.RecoverAwake();
+    // A queued power request uses the Shell flag. A menu choice is already accepted.
+    void RunShutdown(host_power::ShutdownEnd end = host_power::ShutdownEnd::kPowerOff, bool from_power_menu = false) {
+        if (!from_power_menu) {
+            if (!shell_.PowerOffRequested() || !power_state_.BeginShutdown()) {
+                return;
+            }
+            if (!shell_.ConsumePowerOffRequested()) {
+                power_state_.RecoverAwake();
+                return;
+            }
+        } else if (!power_state_.BeginShutdown()) {
             return;
         }
 
-        ESP_LOGI(kTag, "power-off sequence started");
+        power_.PrepareForShutdown();
+        ESP_LOGI(kTag, "%s sequence started", ShutdownEndText(end));
         if (RemoteInputSequence().active) {
             FinishRemoteInputSequence(false, "device_shutting_down");
         }
@@ -3576,8 +3728,43 @@ class ActiveHost final {
             ESP_LOGE(kTag, "could not show shutdown screen: error=%u", static_cast<unsigned>(show_result.error()));
         }
         remote_control_.Stop(kShutdownRemoteStopTimeout);
-        ESP_LOGI(kTag, "shutdown cleanup complete; requesting physical power cut");
+        ESP_LOGI(kTag, "shutdown cleanup complete; ending in %s", ShutdownEndText(end));
+        switch (end) {
+            case host_power::ShutdownEnd::kTransportMode:
+                power_.EnterTransportMode();
+                [[fallthrough]];
+            case host_power::ShutdownEnd::kRestart:
+                esp_restart();
+                [[fallthrough]];
+            case host_power::ShutdownEnd::kPowerOff:
+                break;
+        }
         power_.PowerOff();
+        // Not reached.
+        std::abort();
+    }
+
+    // A long press of the power key reached the top of Run(). In the foreground the App
+    // is suspended for the time the menu is up; behind the Hall a suspended App stays as
+    // it is.
+    void RunPowerMenu() {
+        // Only what a modal loop needs: the menu keeps serving Remote Control, and an
+        // active input sequence must not wait for a key press the menu keeps from arriving.
+        RemoteCommandPump command_pump{
+            .poll = [](void* context) { return static_cast<ActiveHost*>(context)->ProcessRemoteCommandsInSystemUi(); },
+            .poll_modal =
+                [](void* context) { return static_cast<ActiveHost*>(context)->ProcessRemoteCommandsInSystemUi(true); },
+            .requires_periodic_poll =
+                [](void* context) { return static_cast<ActiveHost*>(context)->RemoteInputSequence().active; },
+            .context = this,
+        };
+        std::unique_lock<std::mutex> shutdown_reservation;
+        const auto choice = RunPowerMenuLoop(shell_, state_ == State::kForeground ? &app_controller_ : nullptr,
+                                             remote_control_, shutdown_reservation, &command_pump);
+        if (!choice.has_value()) {
+            return;
+        }
+        RunShutdown(ShutdownEndFor(*choice), true);
     }
 
     void RunPowerCycle() {
@@ -3661,7 +3848,7 @@ class ActiveHost final {
             return;
         }
 
-        const auto sleep_result = power_.EnterLowPower();
+        const auto sleep_result = remote_control_.EnterLowPower(power_);
         if (!power_state_.BeginWake()) {
             power_state_.RecoverAwake();
         }
@@ -3827,7 +4014,12 @@ HostController::HostController(device::DeviceServices& devices, runtime::AppStor
     power_.SetPowerButtonSink(
         [](void* context, uint64_t timestamp_us) {
             auto* controller = static_cast<HostController*>(context);
-            if (controller->power_state_.state() != HostPowerState::kAwake) {
+            // A click during the wake fade is the next request where the board's key asks
+            // for that: the screen is on by then, and the cycle it asks for only begins
+            // once the fade is over. Other keys leave it ignored until the board is awake.
+            const HostPowerState state = controller->power_state_.state();
+            if (state != HostPowerState::kAwake &&
+                (state != HostPowerState::kWaking || !controller->power_.AcceptsPowerClickWhileWaking())) {
                 return false;
             }
             return controller->shell_.NotifyPowerButtonPressed(timestamp_us);
@@ -3843,6 +4035,18 @@ HostController::HostController(device::DeviceServices& devices, runtime::AppStor
             return controller->shell_.NotifyPowerOffRequested(timestamp_us);
         },
         this);
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    power_.SetPowerLongPressSink(
+        [](void* context, uint64_t timestamp_us) {
+            auto* controller = static_cast<HostController*>(context);
+            if (controller->power_state_.state() != HostPowerState::kAwake ||
+                controller->shell_.PowerTransitionRequested()) {
+                return false;
+            }
+            return controller->shell_.NotifyPowerLongPress(timestamp_us);
+        },
+        this);
+#endif
 }
 
 HostController::~HostController() {
@@ -3853,6 +4057,9 @@ HostController::~HostController() {
     network_.SetStateChangeSink(nullptr, nullptr);
     power_.SetPowerButtonSink(nullptr, nullptr);
     power_.SetPowerOffButtonSink(nullptr, nullptr);
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    power_.SetPowerLongPressSink(nullptr, nullptr);
+#endif
 }
 
 void HostController::Run() {

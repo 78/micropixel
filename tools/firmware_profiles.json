@@ -130,6 +130,37 @@
     "flash": false,
     "monitor": false
   },
+  "candis": {
+    "description": "ESP32-S31 + Candis firmware",
+    "target": "esp32s31",
+    "chip_markers": [
+      "ESP32-S31"
+    ],
+    "build_dir": "build/host-esp32s31-candis",
+    "build_dir_env": "CANDIS_HOST_BUILD_DIR",
+    "sdkconfig_name": "sdkconfig.release",
+    "sdkconfig_env": "CANDIS_SDKCONFIG",
+    "sdkconfig_defaults": [
+      "firmware/espressif/sdkconfig.defaults",
+      "firmware/espressif/sdkconfig.candis.defaults"
+    ],
+    "sdkconfig_defaults_env": "CANDIS_SDKCONFIG_DEFAULTS",
+    "app_store_size": "0x0800000",
+    "port_env": "CANDIS_PORT",
+    "baud_env": "CANDIS_BAUD",
+    "default_baud": 460800,
+    "flash_before": "no-reset",
+    "application_usb_products": [
+      "MicroPixel Candis"
+    ],
+    "rom_usb_products": [
+      "ESP32-S31"
+    ],
+    "board_config": "CONFIG_MICROPIXEL_BOARD_CANDIS",
+    "preview": true,
+    "flash": true,
+    "monitor": true
+  },
   "esp-mosaico": {
     "description": "ESP32-S31 + ESP-Mosaico firmware",
     "target": "esp32s31",
@@ -156,6 +187,7 @@
     "rom_usb_products": [
       "ESP32-S31"
     ],
+    "board_config": "CONFIG_MICROPIXEL_BOARD_ESP_MOSAICO",
     "preview": true,
     "flash": true,
     "monitor": true

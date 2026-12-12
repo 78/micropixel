@@ -118,6 +118,22 @@ bool InjectedTouchTraversesPlatformAndSystemRouter() {
            Check(capture.guest_samples.size() == 1U, "virtual touch must return through the System gesture router");
 }
 
+bool TouchSinkQueryTracksTheCurrentOwner() {
+    FakeInput input;
+    SystemGestureRouter router(input, 480U, 480U);
+    Capture settings;
+    Capture guest;
+    router.BindTouchSink(CaptureGuest, &settings);
+    const bool settings_bound = router.HasTouchSink(&settings);
+    router.UnbindTouchSink(&settings);
+    const bool settings_unbound = !router.HasTouchSink(&settings);
+    router.BindTouchSink(CaptureGuest, &guest);
+    router.UnbindTouchSink(&settings);
+    return Check(settings_bound && settings_unbound, "leaving a page removes its touch sink") &&
+           Check(!router.HasTouchSink(&settings) && router.HasTouchSink(&guest),
+                 "another owner keeps its touch sink when the old page unbinds");
+}
+
 bool SemanticKeyReachesGuest() {
     FakeInput input;
     SystemGestureRouter router(input, 720U, 720U);
@@ -433,7 +449,8 @@ bool TimedOutCandidateReturnsToGuest() {
 
 int main() {
     const bool passed = NormalTouchPassesThrough() && InjectedTouchTraversesPlatformAndSystemRouter() &&
-                        SemanticKeyReachesGuest() && TouchAndKeyInputReportUserActivity() && TopGestureIsReserved() &&
+                        TouchSinkQueryTracksTheCurrentOwner() && SemanticKeyReachesGuest() &&
+                        TouchAndKeyInputReportUserActivity() && TopGestureIsReserved() &&
                         TopGestureScalesFor480Display() && TopGestureThresholdsScaleFor320x240Display() &&
                         LayerGestureThresholdsScaleFor320x240Display() && BottomGestureIsReserved() &&
                         BottomGestureThresholdsScaleFor320x240Display() && BottomGestureRejectsIncidentalMovement() &&
@@ -443,6 +460,6 @@ int main() {
     if (!passed) {
         return 1;
     }
-    std::puts("SystemGestureRouter host tests passed (17 cases).");
+    std::puts("SystemGestureRouter host tests passed (18 cases).");
     return 0;
 }

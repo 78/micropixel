@@ -14,6 +14,7 @@ The firmware manages hardware, app isolation, and the system UI.
 | ESP32-P4 | [KSDIY ESP32-P4C5 4.3"](https://github.com/kevincoooool/ESP32P4_KSDIY) |
 | ESP32-P4 | [Seeed reTerminal D1001](https://www.seeedstudio.com/reTerminal-D1001-p-6729.html) |
 | ESP32-S31 | [ESP-Mosaico](https://github.com/esp-mosaico/esp-mosaico-bsp) |
+| ESP32-S31 | [Candis](https://github.com/jlclab-io/candis-bsp) |
 | ESP32-S3 | [ESP32-S3-BOX-3](https://github.com/espressif/esp-box) |
 | ESP32-S3 | [LCKFB SZPI](https://wiki.lckfb.com/zh-hans/szpi-esp32s3/beginner/introduction.html) |
 | ESP32-S3 | [M5Stack CoreS3](https://docs.m5stack.com/en/core/CoreS3) |

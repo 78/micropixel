@@ -1,6 +1,6 @@
 # Host 固件构建与烧录指南
 
-本文说明如何构建和烧录 Metalio-Claw4（ESP32-P4）产品固件，以及 ESP-Mosaico（ESP32-S31）、
+本文说明如何构建和烧录 Metalio-Claw4（ESP32-P4）产品固件，以及 ESP-Mosaico、Candis（ESP32-S31）、
 ESP32-S3-BOX-3、立创开发板 SZPI ESP32-S3 和 M5Stack CoreS3 固件。以下命令均在仓库根目录执行。
 
 ## 1. 准备环境
@@ -151,6 +151,49 @@ down/up 且 pressed/released 状态同步；v1.0 的 Demo Devices 页选择 `Ora
 退出页面恢复熄灭，v1.1/v1.2 不应列出该 LED；插拔 Type-C/VIN 时电池与外部供电状态在 2 秒级更新；逐根检查公开 GPIO 不与显示、
 触摸、音频、电源和调试脚冲突。
 如果 ESP-IDF preview 自身出现源码/header 不同步，应更新或重装对应 SDK，不在项目仓库中修补本机 IDF。
+
+## ESP32-S31 / Candis
+
+Candis 与 ESP-Mosaico 同为 ESP32-S31 target，使用独立的 `candis` profile、独立的板级
+[`sdkconfig.candis.defaults`](../../firmware/espressif/sdkconfig.candis.defaults)和分区表
+`partitions.s31.csv`。
+
+```sh
+bash tools/s31.sh build-host candis
+bash tools/s31.sh flash-host candis /dev/cu.usbmodemXXXX
+bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX
+bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX --reset  # 请求复位后监听应用 CDC
+python3 tools/micropixel --transport usb --port /dev/cu.usbmodemXXXX screenshot --output screenshot.jpg
+bash tools/s31.sh fullclean-host candis  # 仅在需要清除 Candis 构建缓存时使用
+```
+
+`build-host`、`flash-host`、`monitor` 和 `fullclean-host` 的第一个参数是板名，省略时为 ESP-Mosaico。
+默认构建目录为 `build/host-esp32s31-candis`，可用 `CANDIS_HOST_BUILD_DIR` 指定。
+只有一台设备且应用 USB 产品名为 `MicroPixel Candis` 时，可以省略端口。Candis 与 ESP-Mosaico
+共用 ROM 产品名 `ESP32-S31`。处于下载模式或使用通用 USB 串口时，用位置参数或 `CANDIS_PORT`
+指明已确认的设备。工具在打开端口前核对应用 BIN 的板型、镜像完整性及配套 ELF 的 SHA-256。
+旧版镜像通过其固件目标名和 USB 产品名识别板型。默认 `CANDIS_BAUD=460800`。
+Candis 应用的 USB 串号取自六字节出厂 MAC。从旧固件升级后，按串号保存的端口路径可能变化，可在原 USB 物理位置重新选择端口。
+
+板载 USB-C 连接的是 USB OTG，没有 UART0 下载。应用模式下，`flash-host candis` 通过 DTR/RTS
+握手请求切换到 ROM 下载，并跟随同一 USB 物理位置。系统未提供位置时，工具等待应用口消失，
+在枚举窗口内只接受唯一新增的 ROM 口。首次烧录或应用固件无法启动时，按住 BOOT 再给 PWRON 上电进入 ROM 下载。
+如果应用串口断开后一直没有枚举 ROM 串口，重新插拔板载 USB-C 后再识别端口。
+默认监视命令直接监听 CDC；需要主动复位时使用 `--reset`。应用 CDC 重新枚举前的输出可能缺失。
+
+UART0 焊盘在启动后用作 Dock 的 I²C 总线，不能同时接串口。`monitor`、`esptool` 和
+`micropixel` 本地控制共用同一个 CDC 端口，同一时刻只能有一个程序打开它。
+
+### 首版的行为边界
+
+- **TF 卡**：卡槽在每次 Dock 接入时读一次，App Store 的存储集只在开机时发布一次。开机时 Dock 已接好、
+  卡已插好，这张卡才会成为 App Store 的存储。开机时卡槽为空，之后在 Dock 保持连接的情况下插卡不会
+  重新识别；重新接上 Dock 或重启才可以。开机后才接入的 Dock 上的卡可以挂载，但不会成为 App Store 的
+  存储，日志为 `card ready, but the App Store keeps the storage set published at boot`。
+- **运输模式**：长按 PWRON 1.5 秒弹出电源菜单，选择运输模式后固件先清 TG28-ESP 的 `BATFET_pwroff_en`
+  （REG12 bit 3）再软关机，电池与系统断开（厂商数据约 40 µA）。清这一位失败时固件照常关机，但电池仍然
+  接入，关机电流是普通关机的值。日志用 `battery isolated for storage` 和
+  `transport mode ends as an ordinary power-off; the battery stays connected` 区分两种结果。
 
 ## ESP32-P4 / 酷世DIY ESP32-P4C5 4.3 寸
 
