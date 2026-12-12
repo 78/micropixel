@@ -105,7 +105,7 @@ usage() {
     cat <<'EOF'
 Usage: bash tools/s3.sh COMMAND [BOARD] [PORT] [--reset]
 
-Boards: box3 (default), szpi, cores3, watcher
+Boards: box3 (default), szpi, cores3, watcher, wio
 
 Common ESP32-S3 commands:
   build-null          Compile the ESP32-S3 hardware-independent Null gate.
@@ -357,7 +357,7 @@ resolve_profile_port() {
 is_board_name() {
     case "${1:-}" in
         box3 | esp-box-3 | szpi | szpi-esp32s3 | cores3 | m5stack-cores3) return 0 ;;
-        watcher | sensecap-watcher) return 0 ;;
+        watcher | sensecap-watcher | wio | wio-tracker-l2) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -397,6 +397,17 @@ select_board() {
             board_apps_store="$apps_store"
             board_app_store_size="0x0800000"
             ;;
+        wio | wio-tracker-l2)
+            board_name="wio"
+            board_title="Seeed Studio Wio Tracker L2"
+            board_profile="wio-tracker-l2"
+            board_build_dir="${WIO_L2_S3_HOST_BUILD_DIR:-$workspace_root/build/host-esp32s3-wio-l2}"
+            board_defaults=(sdkconfig.s3.defaults sdkconfig.s3-wio-l2.defaults)
+            board_baud="${WIO_L2_S3_BAUD:-921600}"
+            board_apps_output_dir="$apps_output_dir"
+            board_apps_store="$apps_store"
+            board_app_store_size="0x800000"
+            ;;
         watcher | sensecap-watcher)
             board_name="watcher"
             board_title="SenseCAP Watcher"
@@ -409,7 +420,7 @@ select_board() {
             board_app_store_size="0x1800000"
             ;;
         *)
-            echo "Unknown ESP32-S3 board: $1 (expected box3, szpi, cores3, or watcher)" >&2
+            echo "Unknown ESP32-S3 board: $1 (expected box3, szpi, cores3, watcher, or wio)" >&2
             exit 2
             ;;
     esac

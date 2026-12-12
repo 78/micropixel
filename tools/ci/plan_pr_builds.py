@@ -10,11 +10,15 @@ from plan_hosts import MATRIX
 from firmware_artifacts import PROFILES, ROOT
 
 BOARD_ROOT = 'firmware/espressif/main/platform/boards/'
-# Candis has PR compile coverage but no published release artifact.
-PR_ONLY = [dict(profile='candis', chip='esp32s31', wrapper='s31.sh build-host candis')]
+# These boards have PR compile coverage before their first published release.
+PR_ONLY = [
+    dict(profile='candis', chip='esp32s31', wrapper='s31.sh build-host candis'),
+    dict(profile='wio-tracker-l2', chip='esp32s3', wrapper='s3.sh build-host wio'),
+]
 HOSTS = MATRIX + PR_ONLY
 BOARDS = {entry['profile']: entry['profile'] for entry in HOSTS}
 BOARDS['esp32-s3-box-3'] = BOARDS.pop('esp-box-3')
+BOARDS['wio_tracker_l2'] = BOARDS.pop('wio-tracker-l2')
 S3 = {entry['profile'] for entry in HOSTS if entry['chip'] == 'esp32s3'}
 WRAPPERS = {'tools/p4.sh': {'metalio-claw4'}, 'tools/s31.sh': {'esp-mosaico', 'candis'}, 'tools/s3.sh': S3}
 

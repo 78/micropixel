@@ -15,7 +15,7 @@ from plan_pr_builds import select
 
 class FirmwareArtifacts(unittest.TestCase):
     # Built by the PR workflow on the same rules, though the release matrix releases it not.
-    PR_ONLY = {'candis'}
+    PR_ONLY = {'candis', 'wio-tracker-l2'}
 
     def selected_profiles(self, paths):
         return {entry['profile'] for entry in select(paths)}
@@ -30,9 +30,12 @@ class FirmwareArtifacts(unittest.TestCase):
         ]), {'esp-box-3'})
         self.assertEqual(self.selected_profiles([
             'firmware/espressif/main/platform/boards/esp32-s3-common/display.cpp',
-        ]), {'esp-box-3', 'szpi-esp32s3', 'm5stack-cores3', 'sensecap-watcher'})
+        ]), {'esp-box-3', 'szpi-esp32s3', 'm5stack-cores3', 'sensecap-watcher', 'wio-tracker-l2'})
 
     def test_pr_board_selection_covers_the_unreleased_board(self):
+        self.assertEqual(self.selected_profiles([
+            'firmware/espressif/main/platform/boards/wio_tracker_l2/platform.cpp',
+        ]), {'wio-tracker-l2'})
         # A board outside the release matrix is selected by its directory, by a defaults
         # file that belongs to it alone and by its wrapper, with its own wrapper arguments.
         self.assertEqual(self.selected_profiles([
@@ -81,6 +84,7 @@ class FirmwareArtifacts(unittest.TestCase):
     def test_store_capacity_comes_from_board_profile_not_chip(self):
         self.assertEqual(app_store_mib('sensecap-watcher'), 24)
         self.assertEqual(app_store_mib('szpi-esp32s3'), 8)
+        self.assertEqual(app_store_mib('wio-tracker-l2'), 8)
         self.assertEqual(guest_store_sizes('xtensa'), [8, 24])
         self.assertEqual(guest_store_sizes('riscv32-ilp32f'), [8, 24])
 

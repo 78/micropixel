@@ -245,6 +245,14 @@ menu "MicroPixel board backends"
             the vendor SenseCraft factory partition stay outside this board
             profile.
 
+    config MICROPIXEL_BOARD_WIO_TRACKER_L2
+        bool "Seeed Studio Wio Tracker L2"
+        depends on IDF_TARGET_ESP32S3
+        help
+            Use the NV3031B QSPI panel in 320x240 landscape, GT911 touch,
+            PCA9535-controlled rails and LP5814 backlight. Register ES8311
+            audio output and ADS1115 battery sensing when available.
+
     config MICROPIXEL_BOARD_NULL
         bool "Null board"
         help

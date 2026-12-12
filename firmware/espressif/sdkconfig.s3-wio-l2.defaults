@@ -1,0 +1,10 @@
+# Seeed Studio Wio Tracker L2 (DVT) board profile.
+#
+# 16 MiB flash with the standard S3 partition layout: sdkconfig.s3.defaults
+# already selects CONFIG_ESPTOOLPY_FLASHSIZE_16MB and partitions.s3.csv, so
+# unlike the 32 MiB Watcher profile no partition override is needed here.
+CONFIG_MICROPIXEL_BOARD_WIO_TRACKER_L2=y
+
+# Console stays on USB Serial/JTAG only (the sdkconfig.s3.defaults choice):
+# UART0 TX shares GPIO43 with the mesh-LED data line and belongs to the debug
+# header.

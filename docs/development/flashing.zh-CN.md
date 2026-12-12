@@ -270,6 +270,16 @@ bash tools/s3.sh flash-host cores3 /dev/cu.usbmodemXXXX
 bash tools/s3.sh monitor cores3 /dev/cu.usbmodemXXXX --reset
 ```
 
+Seeed Studio Wio Tracker L2（DVT）使用 ESP32-S3、16 MiB Flash 和标准 S3 的 8 MiB
+`app_store`。NV3031B 面板通过 MADCTL 以 320×240 横屏显示。已安装 MicroPixel 的板可先用
+`tools/micropixel --transport usb --port PORT device status` 核对板型，再按 MAC 核对烧录端口。
+
+```sh
+bash tools/s3.sh build-host wio
+bash tools/s3.sh flash-host wio /dev/cu.usbmodemXXXX
+bash tools/s3.sh monitor wio /dev/cu.usbmodemXXXX --reset
+```
+
 SenseCAP Watcher 是 412×412 圆形屏（SPD2010、QSPI），圆形几何由 `square_412` profile 提供：共享布局按
 内接正方形收敛，顶部标题栏与下拉状态面板按圆内可用区域摆放，Host 侧不使用板级条件编译。触摸中断接在
 扩展芯片 P0.5 上，Host 只能在任务中 10 ms 轮询，因此 `esp_lcd_touch_spd2010` 使用

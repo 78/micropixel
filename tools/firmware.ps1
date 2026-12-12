@@ -37,7 +37,7 @@
                     and the combined browser image for the selected board.
 
 .PARAMETER Board
-    p4 (default), ksdiy, ksdiy-landscape, box3, szpi, cores3, watch, or s31.
+    p4 (default), ksdiy, ksdiy-landscape, box3, szpi, cores3, watch, wio, or s31.
 
 .PARAMETER Port
     Serial port such as COM7. Probed when omitted.
@@ -79,7 +79,7 @@ param(
     [string] $Command,
 
     [Parameter(Position = 1)]
-    [ValidateSet('p4', 'd1001', 'ksdiy', 'ksdiy-landscape', 'box3', 'szpi', 'cores3', 'watch', 's31')]
+    [ValidateSet('p4', 'd1001', 'ksdiy', 'ksdiy-landscape', 'box3', 'szpi', 'cores3', 'watch', 'wio', 's31')]
     [string] $Board = 'p4',
 
     [Parameter(Position = 2)]
@@ -114,6 +114,7 @@ $boardProfiles = @{
     'szpi'   = @{ Product = 'szpi-esp32s3';   Null = 's3-null';  NullUsesEnvDefaults = $false }
     'cores3' = @{ Product = 'm5stack-cores3'; Null = 's3-null';  NullUsesEnvDefaults = $false }
     'watch'  = @{ Product = 'sensecap-watcher'; Null = 's3-null'; NullUsesEnvDefaults = $false }
+    'wio'    = @{ Product = 'wio-tracker-l2'; Null = 's3-null'; NullUsesEnvDefaults = $false }
 }
 
 function Write-Step {

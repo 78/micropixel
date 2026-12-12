@@ -390,3 +390,11 @@ The build tools download these inputs outside the tracked source tree.
 
 `firmware/bouffalo/dependencies.json` pins the existing WAMR fork revision for a
 separate source checkout; the WAMR license and notices above also apply there.
+
+## Wio Tracker L2 display
+
+The NV3031B QSPI driver comes from [Tactility at `63991bda`](https://github.com/TactilityProject/Tactility/tree/63991bdabfee7f7905191df163dd7c3335f458b6/Drivers/nv3031b-module).
+The panel driver and public header derive from Espressif's SH8601 driver and use the
+[Apache 2.0 license](firmware/espressif/patched_components/esp_lcd_nv3031b/LICENSE-Apache-2.0.md).
+The LovyanGFX initialization table uses the
+[BSD 2-Clause license](firmware/espressif/patched_components/esp_lcd_nv3031b/LICENSE-BSD-2-Clause.md).

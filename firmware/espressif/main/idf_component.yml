@@ -55,6 +55,12 @@ dependencies:
     override_path: "../patched_components/esp_lcd_touch_spd2010"
     rules:
       - if: "target == esp32s3"
+  # Board-local QSPI driver and licenses are in patched_components.
+  espressif/esp_lcd_nv3031b:
+    version: "1.0.1"
+    override_path: "../patched_components/esp_lcd_nv3031b"
+    rules:
+      - if: "target == esp32s3"
   espressif/icm42670:
     version: "^2.0.2"
     rules:
