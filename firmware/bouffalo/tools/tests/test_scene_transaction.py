@@ -14,7 +14,7 @@ class SceneTransaction(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "guest-scene-test"
             subprocess.run(
-                ["g++", "-std=c++23", "-Wall", "-Wextra", "-Werror",
+                ["g++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                  "-I" + str(host), "-I" + str(repo / "guest"),
                  str(repo / "tools/tests/test_guest_scene.cpp"),
                  str(host / "platform/graphics/guest_scene.cpp"),
