@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "host/ui/system_ui.hpp"
+#include "sdkconfig.h"
 
 namespace micropixel::host::fonts {
 class LanguagePacks;
@@ -76,9 +77,24 @@ class SystemShell final {
     void ApplyBrightness(uint8_t percent);
     void ApplyVolume(uint8_t percent);
     [[nodiscard]] std::expected<void, SystemUiError> ShowShutdown();
+    // The power menu. Its sheet answers through the action queue with kPowerMenuSelection
+    // or kDismissPowerMenu; DismissPowerMenu() takes it down without an answer.
+    [[nodiscard]] std::expected<void, SystemUiError> ShowPowerMenu();
+    void DismissPowerMenu();
     [[nodiscard]] bool NotifyPowerButtonPressed(uint64_t timestamp_us);
     [[nodiscard]] bool PowerButtonPressed() const;
     [[nodiscard]] bool ConsumePowerButtonPressed();
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    [[nodiscard]] bool NotifyPowerLongPress(uint64_t timestamp_us);
+    [[nodiscard]] bool PowerLongPressPending() const {
+        return power_long_press_pending_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool ConsumePowerLongPress();
+#else
+    [[nodiscard]] bool NotifyPowerLongPress(uint64_t) { return false; }
+    [[nodiscard]] constexpr bool PowerLongPressPending() const { return false; }
+    [[nodiscard]] bool ConsumePowerLongPress() { return false; }
+#endif
     [[nodiscard]] bool NotifyPowerOffRequested(uint64_t timestamp_us);
     [[nodiscard]] bool PowerOffRequested() const;
     [[nodiscard]] bool ConsumePowerOffRequested();
@@ -100,6 +116,9 @@ class SystemShell final {
 
     static void ReceiveAction(void* context, const SystemUiAction& action);
     void QueuePendingPowerButton();
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    void QueuePendingPowerLongPress();
+#endif
     void QueuePendingPowerOff();
     void QueuePendingWifiStateChange();
     void QueuePendingBatteryStateChange();
@@ -123,6 +142,11 @@ class SystemShell final {
     std::atomic_bool power_button_pending_{};
     std::atomic_bool power_button_queued_{};
     std::atomic<uint64_t> power_button_timestamp_us_{};
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    std::atomic_bool power_long_press_pending_{};
+    std::atomic_bool power_long_press_queued_{};
+    std::atomic<uint64_t> power_long_press_timestamp_us_{};
+#endif
     std::atomic_bool power_off_pending_{};
     std::atomic_bool power_off_queued_{};
     std::atomic<uint64_t> power_off_timestamp_us_{};

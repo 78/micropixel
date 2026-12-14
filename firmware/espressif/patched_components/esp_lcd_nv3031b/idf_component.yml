@@ -1,0 +1,6 @@
+version: "1.0.1"
+description: NV3031B QSPI panel driver for Wio Tracker L2
+targets:
+  - esp32s3
+dependencies:
+  idf: ">=6.1"

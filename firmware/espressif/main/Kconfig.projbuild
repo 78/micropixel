@@ -1,5 +1,15 @@
 menu "WAMR application quotas"
 
+    config MICROPIXEL_WAMR_EXEC_ENV_IN_PSRAM
+        bool "Allocate the Host-created WAMR execution workspace in PSRAM"
+        depends on SPIRAM
+        default n
+        help
+            Allocate the main execution environment and its Wasm operand stack
+            from the Guest PSRAM budget. Boards can enable this when their
+            internal heap includes slow memory. The native pthread stack and
+            module-instance allocations keep their normal placement.
+
     config MICROPIXEL_HEAP_CHECKPOINTS
         bool "Check Host heap at Guest service and lifecycle boundaries"
         default n
@@ -161,6 +171,17 @@ menu "MicroPixel board backends"
             path and the shared App Hall/Guest Graphics stack. Wi-Fi runs on the
             on-module ESP32-C6 through esp_hosted.
 
+    config MICROPIXEL_BOARD_RETERMINAL_D1001
+        bool "Seeed reTerminal D1001"
+        depends on IDF_TARGET_ESP32P4
+        help
+            Bring up the Seeed reTerminal D1001 (ESP32-P4, 32 MiB PSRAM): the
+            native 800x1280 MIPI-DSI JD9365 panel with GSL3670 touch, the
+            PCA9535 rail expander, ES8311 speaker audio, the LSM6DS3TR-C IMU,
+            the green power key and the shared App Hall/Guest Graphics stack.
+            Wi-Fi runs on the on-board ESP32-C6 through esp_hosted. SD card,
+            battery and RTC remain outside this board profile.
+
     config MICROPIXEL_BOARD_KSDIY_P4C5
         bool "KSDIY ESP32-P4C5 4.3-inch board"
         depends on IDF_TARGET_ESP32P4
@@ -170,6 +191,13 @@ menu "MicroPixel board backends"
             LSM6DS3TR-C IMU, AXP2101 battery state and ESP32-C5 hosted Wi-Fi.
             Camera, microphones, keys, SD card and the PMIC power key remain
             outside this board profile.
+
+    config MICROPIXEL_BOARD_CANDIS
+        bool "Candis"
+        depends on IDF_TARGET_ESP32S31
+        help
+            Candis core board with ST7801N AMOLED, CST9220 touch, TG28 power
+            management and the optional Candis Dock baseboard.
 
     config MICROPIXEL_BOARD_ESP_MOSAICO
         bool "ESP-Mosaico"
@@ -217,6 +245,14 @@ menu "MicroPixel board backends"
             the vendor SenseCraft factory partition stay outside this board
             profile.
 
+    config MICROPIXEL_BOARD_WIO_TRACKER_L2
+        bool "Seeed Studio Wio Tracker L2"
+        depends on IDF_TARGET_ESP32S3
+        help
+            Use the NV3031B QSPI panel in 320x240 landscape, GT911 touch,
+            PCA9535-controlled rails and LP5814 backlight. Register ES8311
+            audio output and ADS1115 battery sensing when available.
+
     config MICROPIXEL_BOARD_NULL
         bool "Null board"
         help
@@ -225,6 +261,19 @@ menu "MicroPixel board backends"
             hardware-independent compile checks.
 
     endchoice
+
+    config MICROPIXEL_D1001_ENABLE_GSL3670
+        bool "Enable GSL3670 touch"
+        depends on MICROPIXEL_BOARD_RETERMINAL_D1001
+        default y
+        help
+            Enable the GSL3670 touch controller through the external
+            wvirgil123/esp_lcd_touch_gsl3670 component. That component is
+            GPL-2.0-or-later (Silead algorithm) and loads the controller
+            firmware Seeed supplies under Apache-2.0. Enabling this option
+            makes the resulting D1001 firmware a combined GPL work; the
+            MicroPixel repository itself stays Apache-2.0. Disable to build a
+            firmware without touch and without the GPL dependency.
 
     choice MICROPIXEL_KSDIY_P4C5_ORIENTATION
         prompt "KSDIY P4C5 screen orientation"
@@ -316,6 +365,21 @@ menu "MicroPixel board backends"
             Allocate two LVGL draw buffers so rendering can overlap display
             transfer. Board sdkconfig defaults must select this explicitly;
             the board backend does not force it.
+
+    config MICROPIXEL_POWER_KEY_MENU
+        bool
+        default y if MICROPIXEL_BOARD_CANDIS
+
+    config MICROPIXEL_CANDIS_LVGL_DOUBLE_BUFFER
+        bool "Use two LVGL partial buffers on Candis"
+        depends on MICROPIXEL_BOARD_CANDIS
+        default n
+        help
+            Allocate two LVGL draw buffers. LVGL then renders the next area while
+            the previous one is still being copied into the panel shadow, instead
+            of waiting for the copy. This remains partial rendering; it does not
+            allocate a second panel shadow. Board sdkconfig defaults must select
+            this explicitly; the board backend does not force it.
 
     config MICROPIXEL_APP_SURFACE_HW_MIN_AREA_PIXELS
         int "Minimum App Surface operation sent to PPA/DMA2D"
@@ -470,6 +534,14 @@ menu "MicroPixel Remote Control"
             flow. The user-facing Remote Control switch defaults to on when a
             service hostname is configured and to off otherwise. A saved user
             choice in sys_store takes precedence on later boots.
+
+    config MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP
+        bool "Quiesce the HTTP/3 client before board sleep"
+        depends on MICROPIXEL_BOARD_CANDIS && MICROPIXEL_REMOTE_CONTROL_AGENT
+        default n
+        help
+            Close the remote transport before the board enters sleep and
+            reconnect after wake. Skip sleep if the worker cannot pause in time.
 
     config MICROPIXEL_REMOTE_CONTROL_HOST
         string "Control service hostname"

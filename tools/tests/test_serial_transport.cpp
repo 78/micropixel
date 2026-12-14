@@ -1,13 +1,21 @@
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
+#include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
 
 #include "platform/boards/esp-mosaico/usb_cdc_early_log_buffer.hpp"
 #include "platform/boards/esp-mosaico/usb_download_reset_detector.hpp"
 #include "platform/transports/ascii_line_framer.hpp"
+#include "platform/transports/tinyusb_cdc_local_control.hpp"
+#include "tinyusb_cdc_acm.h"
 
 namespace {
 
@@ -135,6 +143,131 @@ void TestUsbCdcEarlyLogBuffer() {
     Require(Contents(buffer).empty(), "released buffer should ignore later appends");
 }
 
+struct CommandCapture final {
+    std::mutex mutex;
+    std::vector<std::string> commands;
+    std::deque<size_t> responses;
+    bool development_command_received{};
+};
+
+void CaptureCommand(void* context, const char* command) {
+    auto& capture = *static_cast<CommandCapture*>(context);
+    std::lock_guard lock(capture.mutex);
+    capture.commands.emplace_back(command);
+    // Match the Host command sink's bounded response queue.
+    if (capture.responses.size() < 8U) {
+        capture.responses.push_back(capture.commands.size());
+    }
+}
+
+void CaptureDevelopmentCommand(void* context, const char* command) {
+    auto& capture = *static_cast<CommandCapture*>(context);
+    std::lock_guard lock(capture.mutex);
+    capture.development_command_received = std::strcmp(command, "MICROPIXEL_CAPTURE") == 0;
+}
+
+bool CaptureResponse(void* context, char* response, size_t capacity) {
+    auto& capture = *static_cast<CommandCapture*>(context);
+    std::lock_guard lock(capture.mutex);
+    if (capture.responses.empty()) {
+        return false;
+    }
+    std::snprintf(response, capacity, "OK %zu", capture.responses.front());
+    capture.responses.pop_front();
+    return true;
+}
+
+void WaitForDevelopmentCommand(CommandCapture& capture) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        {
+            std::lock_guard lock(capture.mutex);
+            if (capture.development_command_received) {
+                return;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    Require(false, "the worker must service development commands before Bind");
+}
+
+void TestBufferedRequestsAreServedWhenTheSinkIsBound(bool deliver_after_start) {
+    // The transport owns a process-lifetime worker, as it does in the firmware.
+    using Cdc = micropixel::platform::transports::TinyUsbCdcLocalControl;
+    static Cdc before_start{TINYUSB_CDC_ACM_0, Cdc::InterfaceLifetime::kBoardManaged};
+    static Cdc before_bind{TINYUSB_CDC_ACM_0, Cdc::InterfaceLifetime::kBoardManaged};
+    static CommandCapture before_start_capture, before_bind_capture;
+    auto& transport = deliver_after_start ? before_bind : before_start;
+    auto& capture = deliver_after_start ? before_bind_capture : before_start_capture;
+    MicropixelTestCdcReset();
+    std::vector<std::string> expected;
+    std::string input;
+    // More commands than the sink can queue in one batch, spread across several reads.
+    for (size_t id = 1U; id <= 12U; ++id) {
+        expected.push_back("MPX1 " + std::to_string(id) + " HELLO" + std::string(80U, ' '));
+        input += expected.back() + "\r\n";
+    }
+    if (!deliver_after_start) {
+        // No RX event follows for data that arrived before the callback was installed.
+        MicropixelTestCdcSeedRx(input);
+    }
+    Require(transport.Start(CaptureDevelopmentCommand, &capture) == ESP_OK,
+            "the transport must start on an initialized interface");
+    if (deliver_after_start) {
+        Require(MicropixelTestCdcDeliverRx(input + "MICROPIXEL_CAPTURE\n"),
+                "the worker must have installed the RX callback");
+        // The development callback proves the worker has already framed the MPX1
+        // commands before Bind. Development commands must still work in this window.
+        WaitForDevelopmentCommand(capture);
+    }
+
+    transport.Bind(CaptureCommand, CaptureResponse, &capture);
+
+    // The worker drains on its own thread and queues the response behind the command, so
+    // wait for the response rather than for the command alone.
+    std::string queued;
+    std::string expected_responses;
+    for (size_t id = 1U; id <= expected.size(); ++id) {
+        expected_responses += "\nOK " + std::to_string(id) + "\n";
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        queued += MicropixelTestCdcTakeTx();
+        if (queued.size() >= expected_responses.size()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    {
+        std::lock_guard lock(capture.mutex);
+        Require(capture.commands == expected, "early MPX1 commands must reach the sink once and in order");
+    }
+    Require(queued == expected_responses, "each early MPX1 command must receive a response");
+    transport.SuspendInterface();
+    transport.Unbind(&capture);
+}
+
+void TestPersistentInterfaceUsesTheExistingCommandPath() {
+    static micropixel::platform::transports::TinyUsbCdcLocalControl transport;
+    static CommandCapture capture;
+    MicropixelTestCdcReset();
+    Require(transport.Start(CaptureDevelopmentCommand, &capture) == ESP_OK, "persistent CDC must start");
+    Require(MicropixelTestCdcDeliverRx("MPX1 1 HELLO\nMICROPIXEL_CAPTURE\n"), "persistent CDC must receive input");
+    WaitForDevelopmentCommand(capture);
+    transport.Bind(CaptureCommand, CaptureResponse, &capture);
+    Require(MicropixelTestCdcDeliverRx("MPX1 2 HELLO\n"), "persistent CDC must receive bound input");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    std::string response;
+    while (response.size() < sizeof("\nOK 1\n") - 1U && std::chrono::steady_clock::now() < deadline) {
+        response += MicropixelTestCdcTakeTx();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    Require(response == "\nOK 1\n", "persistent CDC must handle the bound command only");
+    std::lock_guard lock(capture.mutex);
+    Require(capture.commands == std::vector<std::string>{"MPX1 2 HELLO"},
+            "persistent CDC did not preserve its input path");
+}
+
 }  // namespace
 
 int main() {
@@ -145,5 +278,8 @@ int main() {
     SequentialEsptoolSignatureResets();
     StaleOrCancelledSignaturesDoNotReset();
     TestUsbCdcEarlyLogBuffer();
+    TestBufferedRequestsAreServedWhenTheSinkIsBound(false);
+    TestBufferedRequestsAreServedWhenTheSinkIsBound(true);
+    TestPersistentInterfaceUsesTheExistingCommandPath();
     return 0;
 }

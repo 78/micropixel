@@ -6,13 +6,27 @@
 Apps use a C++23 SDK for graphics, input, audio, storage, and sensors, without depending on a board-specific SDK.
 The firmware manages hardware, app isolation, and the system UI.
 
+## MicroPixel on real devices
+
+| App Hall | Juicy Tilt |
+| --- | --- |
+| <img src="docs/images/runtime/app-hall.jpg" alt="Five boards showing installed apps in the MicroPixel App Hall" width="400"> | <img src="docs/images/runtime/juicy-tilt.jpg" alt="Three devices running the same Juicy Tilt game" width="400"> |
+| Browse and launch installed apps. | The same tilt-controlled maze game running on three boards. |
+
+| Maze Evil | 3D globe |
+| --- | --- |
+| <img src="docs/images/runtime/maze-evil.jpg" alt="Maze Evil gameplay showing a first-person maze and touch controls" width="400"> | <img src="docs/images/runtime/3d-globe.jpg" alt="A globe with flowers rendered on a Metalio-Claw4 display" width="400"> |
+| A first-person game with on-screen touch controls. | A globe rendered with the SDK's SphereView API. |
+
 ## Hardware
 
 | Chip | Board |
 |---|---|
 | ESP32-P4 | [Metalio-Claw4](https://github.com/CloudZao/MetalioClaw4) |
 | ESP32-P4 | [KSDIY ESP32-P4C5 4.3"](https://github.com/kevincoooool/ESP32P4_KSDIY) |
+| ESP32-P4 | [Seeed reTerminal D1001](https://www.seeedstudio.com/reTerminal-D1001-p-6729.html) |
 | ESP32-S31 | [ESP-Mosaico](https://github.com/esp-mosaico/esp-mosaico-bsp) |
+| ESP32-S31 | [Candis](https://github.com/jlclab-io/candis-bsp) |
 | ESP32-S3 | [ESP32-S3-BOX-3](https://github.com/espressif/esp-box) |
 | ESP32-S3 | [LCKFB SZPI](https://wiki.lckfb.com/zh-hans/szpi-esp32s3/beginner/introduction.html) |
 | ESP32-S3 | [M5Stack CoreS3](https://docs.m5stack.com/en/core/CoreS3) |
@@ -46,8 +60,8 @@ python3 -m pip install -r requirements-dev.txt
 bash tools/p4.sh build-host
 ```
 
-Other profiles: `bash tools/s31.sh build-host`, `bash tools/s3.sh build-host <box3|szpi|cores3|watcher>` and
-`python3 tools/firmware.py <ksdiy-p4c5|ksdiy-p4c5-landscape> build`.
+Other profiles: `bash tools/s31.sh build-host`, `bash tools/s3.sh build-host <box3|szpi|cores3|watcher>`,
+`bash tools/d1001.sh build-host` and `python3 tools/firmware.py <ksdiy-p4c5|ksdiy-p4c5-landscape> build`.
 
 ## Project
 

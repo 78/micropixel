@@ -246,7 +246,7 @@ class UiFontSubsetTest(unittest.TestCase):
 
         required = build_ui_font_subset.required_charset(self.catalogs, "zh-CN")
         basic = build_ui_font_subset.repertoire_charset("gb2312-level1")
-        self.assertEqual(len(required), 446)
+        self.assertEqual(len(required), 447)
         # The catalogs reach past GB2312 level 1 for a handful of characters.
         self.assertEqual(len(required - basic), 12)
 

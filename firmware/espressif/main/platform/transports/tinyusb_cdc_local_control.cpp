@@ -30,10 +30,13 @@ esp_err_t TinyUsbCdcLocalControl::Start(DevelopmentCommandSink development_sink,
     }
     development_sink_ = development_sink;
     development_context_ = development_context;
-    command_ =
-        static_cast<char*>(heap_caps_calloc(kCommandCapacity, sizeof(char), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    io_workspace_ = static_cast<uint8_t*>(
-        heap_caps_calloc(kResponseCapacity, sizeof(uint8_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    // Board-managed CDC also holds MPX1 input received before the Host binds.
+    command_ = static_cast<char*>(
+        heap_caps_calloc(board_managed_ ? 2U : 1U, kCommandCapacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    // Board-managed CDC drains replies while the framer still has unread input.
+    const size_t workspace_size = kResponseCapacity + (board_managed_ ? kReadCapacity : 0U);
+    io_workspace_ =
+        static_cast<uint8_t*>(heap_caps_calloc(workspace_size, sizeof(uint8_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (command_ == nullptr || io_workspace_ == nullptr) {
         heap_caps_free(command_);
         command_ = nullptr;
@@ -71,6 +74,14 @@ void TinyUsbCdcLocalControl::Bind(device::LocalControlCommandSink command_sink,
     command_context_.store(context, std::memory_order_release);
     response_source_.store(response_source, std::memory_order_release);
     command_sink_.store(command_sink, std::memory_order_release);
+    if (!board_managed_) {
+        return;
+    }
+    if (command_sink != nullptr && context != nullptr) {
+        bound_once_.store(true, std::memory_order_release);
+    }
+    // Wake for both data still in the USB RX buffer and commands the worker has framed.
+    NotifyResponseReady();
 }
 
 void TinyUsbCdcLocalControl::Unbind(void* context) {
@@ -88,14 +99,40 @@ void TinyUsbCdcLocalControl::NotifyResponseReady() {
     }
 }
 
+void TinyUsbCdcLocalControl::SuspendInterface() {
+    if (!board_managed_) {
+        return;
+    }
+    // Cancel long writes before waiting for an in-progress read or flush.
+    interface_available_.store(false, std::memory_order_release);
+    std::lock_guard lock(interface_mutex_);
+    reset_input_ = true;
+}
+
+void TinyUsbCdcLocalControl::ResumeInterface() {
+    if (!board_managed_) {
+        return;
+    }
+    interface_available_.store(true, std::memory_order_release);
+    NotifyResponseReady();
+}
+
 void TinyUsbCdcLocalControl::LockOutput() {
+    // Take the interface first: a driver read or flush can itself emit a log.
+    if (board_managed_) {
+        interface_mutex_.lock();
+    }
     LockLogOutput();
     FlushOutput(1000U);
 }
 
 bool TinyUsbCdcLocalControl::WriteAll(const void* data, size_t size) {
+    auto lock = LockManagedInterface();
     const auto* bytes = static_cast<const uint8_t*>(data);
     while (size > 0U) {
+        if (!interface_available_.load(std::memory_order_acquire)) {
+            return false;
+        }
         const size_t queued = tinyusb_cdcacm_write_queue(interface_, bytes, size);
         if (queued > 0U) {
             bytes += queued;
@@ -109,10 +146,25 @@ bool TinyUsbCdcLocalControl::WriteAll(const void* data, size_t size) {
 }
 
 void TinyUsbCdcLocalControl::FlushOutput(uint32_t timeout_ms) {
-    (void)tinyusb_cdcacm_write_flush(interface_, pdMS_TO_TICKS(timeout_ms));
+    auto lock = LockManagedInterface();
+    if (interface_available_.load(std::memory_order_acquire)) {
+        (void)tinyusb_cdcacm_write_flush(interface_, pdMS_TO_TICKS(timeout_ms));
+    }
 }
 
-void TinyUsbCdcLocalControl::UnlockOutput() { UnlockLogOutput(); }
+void TinyUsbCdcLocalControl::UnlockOutput() {
+    UnlockLogOutput();
+    if (board_managed_) {
+        interface_mutex_.unlock();
+    }
+}
+
+std::unique_lock<std::recursive_mutex> TinyUsbCdcLocalControl::LockManagedInterface() {
+    if (board_managed_) {
+        return std::unique_lock(interface_mutex_);
+    }
+    return {};
+}
 
 void TinyUsbCdcLocalControl::TaskEntry(void* context) { static_cast<TinyUsbCdcLocalControl*>(context)->Run(); }
 
@@ -126,18 +178,34 @@ void TinyUsbCdcLocalControl::ReceiveEvent(int interface_number, cdcacm_event_t* 
 }
 
 void TinyUsbCdcLocalControl::Run() {
+    uint8_t* const rx_workspace = io_workspace_ + (board_managed_ ? kResponseCapacity : 0U);
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         size_t received = 0U;
         do {
             received = 0U;
-            const esp_err_t status = tinyusb_cdcacm_read(interface_, io_workspace_, kReadCapacity, &received);
+            esp_err_t status;
+            {
+                auto lock = LockManagedInterface();
+                if (!interface_available_.load(std::memory_order_acquire)) {
+                    break;
+                }
+                if (reset_input_) {
+                    line_framer_.Bind(command_, kCommandCapacity);
+                    early_command_bytes_ = 0U;
+                    reset_input_ = false;
+                }
+                status = tinyusb_cdcacm_read(interface_, rx_workspace, kReadCapacity, &received);
+            }
             if (status != ESP_OK) {
                 ESP_LOGW(kTag, "TinyUSB CDC read failed: %s", esp_err_to_name(status));
                 break;
             }
+            if (early_command_bytes_ != 0U) {
+                DispatchLocalCommands();
+            }
             if (received > 0U) {
-                line_framer_.Consume(io_workspace_, received, [this](const char* command) { ProcessCommand(command); });
+                line_framer_.Consume(rx_workspace, received, [this](const char* command) { ProcessCommand(command); });
             }
             DrainResponses();
         } while (received > 0U);
@@ -146,15 +214,43 @@ void TinyUsbCdcLocalControl::Run() {
 
 void TinyUsbCdcLocalControl::ProcessCommand(const char* command) {
     if (std::strncmp(command, kProtocolPrefix, sizeof(kProtocolPrefix) - 1U) == 0) {
-        const device::LocalControlCommandSink sink = command_sink_.load(std::memory_order_acquire);
-        void* context = command_context_.load(std::memory_order_acquire);
-        if (sink != nullptr && context != nullptr) {
-            sink(context, command);
+        DispatchLocalCommands(command);
+    } else if (development_sink_ != nullptr) {
+        development_sink_(development_context_, command);
+    }
+}
+
+void TinyUsbCdcLocalControl::DispatchLocalCommands(const char* next) {
+    const bool was_bound = board_managed_ && bound_once_.load(std::memory_order_acquire);
+    const auto sink = command_sink_.load(std::memory_order_acquire);
+    void* context = command_context_.load(std::memory_order_acquire);
+    char* const early_commands = command_ + kCommandCapacity;
+    if (sink == nullptr || context == nullptr) {
+        if (was_bound) {
+            early_command_bytes_ = 0U;
+        } else if (board_managed_ && next != nullptr) {
+            const size_t size = std::strlen(next) + 1U;
+            if (size <= kCommandCapacity - early_command_bytes_) {
+                std::memcpy(early_commands + early_command_bytes_, next, size);
+                early_command_bytes_ += size;
+            } else {
+                ESP_LOGW(kTag, "early MPX1 command buffer full");
+            }
         }
         return;
     }
-    if (development_sink_ != nullptr) {
-        development_sink_(development_context_, command);
+    for (size_t offset = 0U; offset < early_command_bytes_;) {
+        const char* queued = early_commands + offset;
+        offset += std::strlen(queued) + 1U;
+        sink(context, queued);
+        DrainResponses();
+    }
+    early_command_bytes_ = 0U;
+    if (next != nullptr) {
+        sink(context, next);
+        if (board_managed_) {
+            DrainResponses();
+        }
     }
 }
 
