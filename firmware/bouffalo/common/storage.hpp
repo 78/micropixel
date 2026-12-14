@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "device/contracts/block_storage.hpp"
-extern "C" {
-#include "bflb_mtd.h"
-}
 namespace mpx_port {
 class FlashStorage final : public micropixel::device::BlockStorage {
-    bflb_mtd_handle_t handle_{};
+    uint32_t offset_{};
     micropixel::device::BlockStorageGeometry geometry_{};
 
    public:
-    ~FlashStorage() override;
     bool Initialize();
     const micropixel::device::BlockStorageGeometry& geometry() const override { return geometry_; }
     std::expected<void, micropixel::device::BlockStorageError> Read(uint64_t, std::span<uint8_t>) override;
