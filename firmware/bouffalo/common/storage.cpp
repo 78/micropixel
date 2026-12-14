@@ -10,6 +10,8 @@
 #include "nvs.h"
 #include "runtime/services/app_storage.hpp"
 extern "C" {
+#include "bflb_flash.h"
+#include "bflb_mtd.h"
 #include "lfs.h"
 }
 namespace {
@@ -28,7 +30,7 @@ int FsUnlock(const lfs_config*) {
     return 0;
 }
 #endif
-bflb_mtd_handle_t kv_mtd{};
+uint32_t kv_offset{};
 lfs_t kv{};
 lfs_config kv_cfg{};
 uint8_t read_cache[256], prog_cache[256], lookahead[32];
@@ -47,15 +49,18 @@ bool Name(const char* s) {
 }
 int Read(const lfs_config* c, lfs_block_t b, lfs_off_t o, void* d, lfs_size_t n) {
     std::lock_guard g(flash_lock);
-    return bflb_mtd_read(kv_mtd, b * c->block_size + o, n, (uint8_t*)d) == 0 ? 0 : LFS_ERR_IO;
+    return bflb_flash_read(kv_offset + b * c->block_size + o, static_cast<uint8_t*>(d), n) == 0 ? 0 : LFS_ERR_IO;
 }
 int Prog(const lfs_config* c, lfs_block_t b, lfs_off_t o, const void* d, lfs_size_t n) {
     std::lock_guard g(flash_lock);
-    return bflb_mtd_write(kv_mtd, b * c->block_size + o, n, (const uint8_t*)d) == 0 ? 0 : LFS_ERR_IO;
+    return bflb_flash_write(kv_offset + b * c->block_size + o, const_cast<uint8_t*>(static_cast<const uint8_t*>(d)),
+                            n) == 0
+               ? 0
+               : LFS_ERR_IO;
 }
 int Erase(const lfs_config* c, lfs_block_t b) {
     std::lock_guard g(flash_lock);
-    return bflb_mtd_erase(kv_mtd, b * c->block_size, c->block_size) == 0 ? 0 : LFS_ERR_IO;
+    return bflb_flash_erase(kv_offset + b * c->block_size, c->block_size) == 0 ? 0 : LFS_ERR_IO;
 }
 int Sync(const lfs_config*) { return 0; }
 void Path(Handle* h, const char* k, char (&p)[40]) { snprintf(p, sizeof(p), "/%s/%s", h->name, k); }
@@ -124,63 +129,59 @@ struct mpx_nvs_iterator {
     size_t count{}, index{};
 };
 namespace mpx_port {
-FlashStorage::~FlashStorage() {
-    if (handle_) (void)bflb_mtd_close(handle_);
+// MTD locates the partition. Its I/O wrappers in the pinned SDK discard the
+// Flash driver's status, so reads, writes and erases use the driver directly.
+bool PartitionInfo(const char* name, bflb_mtd_info_t& info) {
+    bflb_mtd_handle_t handle{};
+    if (bflb_mtd_open(name, &handle, 0)) return false;
+    const int status = bflb_mtd_info(handle, &info);
+    (void)bflb_mtd_close(handle);
+    return status == 0 && info.offset % kEraseSize == 0 && info.size != 0 && info.size % kEraseSize == 0 &&
+           info.size <= UINT32_MAX - info.offset;
 }
 bool FlashStorage::Initialize() {
-    if (handle_) return true;
-    bflb_mtd_handle_t handle{};
-    if (bflb_mtd_open("appstore", &handle, 0)) return false;
+    if (geometry_.size_bytes) return true;
     bflb_mtd_info_t info{};
-    if (bflb_mtd_info(handle, &info) || info.size == 0 || info.size % kEraseSize != 0) {
-        (void)bflb_mtd_close(handle);
-        return false;
-    }
-    handle_ = handle;
+    if (!PartitionInfo("appstore", info)) return false;
+    offset_ = info.offset;
     geometry_ = {info.size, kEraseSize, 1, false, 0};
     return true;
 }
 std::expected<void, micropixel::device::BlockStorageError> FlashStorage::Read(uint64_t o, std::span<uint8_t> d) {
     using E = micropixel::device::BlockStorageError;
-    if (!handle_) return std::unexpected(E::kUnavailable);
+    if (!geometry_.size_bytes) return std::unexpected(E::kUnavailable);
     if (o > geometry_.size_bytes || d.size() > geometry_.size_bytes - o) return std::unexpected(E::kInvalidArgument);
     if (d.empty()) return {};
     std::lock_guard g(flash_lock);
-    if (bflb_mtd_read(handle_, o, d.size(), d.data())) return std::unexpected(E::kIo);
+    if (bflb_flash_read(offset_ + o, d.data(), d.size())) return std::unexpected(E::kIo);
     return {};
 }
 std::expected<void, micropixel::device::BlockStorageError> FlashStorage::Program(uint64_t o,
                                                                                  std::span<const uint8_t> d) {
     using E = micropixel::device::BlockStorageError;
-    if (!handle_) return std::unexpected(E::kUnavailable);
+    if (!geometry_.size_bytes) return std::unexpected(E::kUnavailable);
     if (o > geometry_.size_bytes || d.size() > geometry_.size_bytes - o) return std::unexpected(E::kInvalidArgument);
     if (d.empty()) return {};
     std::lock_guard g(flash_lock);
-    if (bflb_mtd_write(handle_, o, d.size(), d.data())) return std::unexpected(E::kIo);
+    if (bflb_flash_write(offset_ + o, const_cast<uint8_t*>(d.data()), d.size())) return std::unexpected(E::kIo);
     return {};
 }
 std::expected<void, micropixel::device::BlockStorageError> FlashStorage::Erase(uint64_t o, uint64_t n) {
     using E = micropixel::device::BlockStorageError;
-    if (!handle_) return std::unexpected(E::kUnavailable);
+    if (!geometry_.size_bytes) return std::unexpected(E::kUnavailable);
     if (o % kEraseSize || n % kEraseSize || o > geometry_.size_bytes || n > geometry_.size_bytes - o)
         return std::unexpected(E::kInvalidArgument);
     if (n == 0) return {};
     std::lock_guard g(flash_lock);
-    if (bflb_mtd_erase(handle_, o, n)) return std::unexpected(E::kIo);
+    if (bflb_flash_erase(offset_ + o, n)) return std::unexpected(E::kIo);
     return {};
 }
 bool InitializeKv() {
     std::lock_guard g(kv_lock);
     if (kv_ready) return true;
     bflb_mtd_info_t info{};
-    if (bflb_mtd_open("media", &kv_mtd, 0)) return false;
-    const auto close_on_failure = [] {
-        (void)bflb_mtd_close(kv_mtd);
-        kv_mtd = nullptr;
-        return false;
-    };
-    if (bflb_mtd_info(kv_mtd, &info) || info.size < 2 * kEraseSize || info.size % kEraseSize != 0)
-        return close_on_failure();
+    if (!PartitionInfo("media", info) || info.size < 2 * kEraseSize) return false;
+    kv_offset = info.offset;
 #ifdef LFS_THREADSAFE
     kv_cfg.lock = FsLock;
     kv_cfg.unlock = FsUnlock;
@@ -200,20 +201,20 @@ bool InitializeKv() {
     kv_cfg.prog_buffer = prog_cache;
     kv_cfg.lookahead_buffer = lookahead;
     int e = lfs_mount(&kv, &kv_cfg);
-    if (e != 0 && e != LFS_ERR_CORRUPT) return close_on_failure();
+    if (e != 0 && e != LFS_ERR_CORRUPT) return false;
     if (e == LFS_ERR_CORRUPT) {  // Only initialize a completely erased partition; preserve corrupt or foreign data.
         uint8_t page[256];
         bool blank = true;
         for (uint32_t o = 0; o < info.size && blank; o += sizeof(page)) {
             std::lock_guard flash_guard(flash_lock);
-            if (bflb_mtd_read(kv_mtd, o, sizeof(page), page)) return close_on_failure();
+            if (bflb_flash_read(kv_offset + o, page, sizeof(page))) return false;
             for (auto b : page)
                 if (b != 255) {
                     blank = false;
                     break;
                 }
         }
-        if (!blank || lfs_format(&kv, &kv_cfg) < 0 || lfs_mount(&kv, &kv_cfg) < 0) return close_on_failure();
+        if (!blank || lfs_format(&kv, &kv_cfg) < 0 || lfs_mount(&kv, &kv_cfg) < 0) return false;
     }
     kv_ready = true;
     return true;
@@ -335,21 +336,35 @@ esp_err_t nvs_entry_next(nvs_iterator_t* i) {
     return ESP_ERR_NVS_NOT_FOUND;
 }
 void nvs_release_iterator(nvs_iterator_t i) { free(i); }
-esp_err_t nvs_erase_all(nvs_handle_t h) {
-    nvs_iterator_t it{};
-    esp_err_t e = nvs_entry_find_in_handle(h, NVS_TYPE_ANY, &it);
-    while (e == ESP_OK) {
-        nvs_entry_info_t i{};
-        nvs_entry_info(it, &i);
-        esp_err_t erased = nvs_erase_key(h, i.key);
-        if (erased != ESP_OK) {
-            nvs_release_iterator(it);
-            return erased;
+esp_err_t mpx_nvs_remove_namespace(const char* name) {
+    if (!Name(name)) return ESP_ERR_INVALID_ARG;
+    std::lock_guard g(kv_lock);
+    if (!kv_ready) return ESP_ERR_INVALID_STATE;
+    char path[20];
+    snprintf(path, sizeof(path), "/%s", name);
+    lfs_dir_t dir{};
+    int status = lfs_dir_open(&kv, &dir, path);
+    if (status == LFS_ERR_NOENT) return ESP_OK;
+    if (status < 0) return Convert(status);
+    lfs_info info{};
+    while ((status = lfs_dir_read(&kv, &dir, &info)) > 0) {
+        if (info.type == LFS_TYPE_DIR && (!strcmp(info.name, ".") || !strcmp(info.name, ".."))) continue;
+        // The namespace contains only typed keys and the interrupted-write file.
+        if (info.type != LFS_TYPE_REG || (!Name(info.name) && strcmp(info.name, "@pending") != 0)) {
+            status = LFS_ERR_CORRUPT;
+            break;
         }
-        e = nvs_entry_next(&it);
+        char file[40];
+        snprintf(file, sizeof(file), "/%s/%.15s", name, info.name);
+        status = lfs_remove(&kv, file);
+        if (status < 0) break;
+        status = lfs_dir_rewind(&kv, &dir);
+        if (status < 0) break;
     }
-    nvs_release_iterator(it);
-    return e == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : e;
+    const int closed = lfs_dir_close(&kv, &dir);
+    if (status < 0) return Convert(status);
+    if (closed < 0) return Convert(closed);
+    return Convert(lfs_remove(&kv, path));
 }
 }
 namespace micropixel::runtime {

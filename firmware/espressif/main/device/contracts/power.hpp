@@ -2,6 +2,7 @@
 #define MICROPIXEL_DEVICE_POWER_HPP
 
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 
 namespace micropixel::device {
@@ -38,7 +39,6 @@ class Power {
 
     virtual void SetPowerButtonSink(PowerButtonSink sink, void* context) = 0;
     virtual void SetPowerOffButtonSink(PowerOffButtonSink sink, void* context) = 0;
-
     // Selects the action after the Host idle timeout; boards without a wake source
     // must use power off or disable the timeout.
     [[nodiscard]] virtual IdlePowerAction GetIdlePowerAction() const { return IdlePowerAction::kSleep; }
@@ -51,6 +51,33 @@ class Power {
     // Terminal board action. Implementations keep pulsing/retrying rather than
     // returning to Host after a failed physical cut.
     [[noreturn]] virtual void PowerOff() = 0;
+
+    // The power key held past the board's long-press level while awake. The Host answers
+    // with its power menu. Boards whose key reports no hold leave this unimplemented, and
+    // a hold is then just a press that ends when the key is released.
+    virtual void SetPowerLongPressSink(PowerButtonSink sink, void* context) {
+        (void)sink;
+        (void)context;
+    }
+    // Whether a click of the power key while the screen fades back in is taken as the next
+    // request, as it is on a phone. Only a board whose key tells that click apart from the
+    // one that woke it asks for this; elsewhere the click is ignored until the fade is over,
+    // as it always was.
+    [[nodiscard]] virtual bool AcceptsPowerClickWhileWaking() const { return false; }
+
+    // Called after the Host commits to a terminal transition, before App and
+    // transport teardown. Boards can quiesce hardware that must stay off across reset.
+    virtual void PrepareForShutdown() {}
+
+    // Switches the board off for storage, with the battery cut off from the system so
+    // that it keeps its charge until a supply or the power key is applied. Terminal like
+    // PowerOff(); a board without a separate state for it powers off.
+    [[noreturn]] virtual void EnterTransportMode() {
+        PowerOff();
+        // Not reached: a compiler cannot see through the virtual call that PowerOff()
+        // never returns.
+        std::abort();
+    }
 
    protected:
     Power() = default;

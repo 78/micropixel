@@ -46,6 +46,30 @@
     "flash": true,
     "monitor": true
   },
+  "reterminal-d1001": {
+    "description": "Seeed reTerminal D1001 (ESP32-P4) Host",
+    "target": "esp32p4",
+    "chip_markers": [
+      "ESP32-P4"
+    ],
+    "build_dir": "build/host-esp32p4-d1001",
+    "build_dir_env": "D1001_HOST_BUILD_DIR",
+    "sdkconfig_name": "sdkconfig.release",
+    "sdkconfig_env": "D1001_SDKCONFIG",
+    "sdkconfig_defaults": [
+      "firmware/espressif/sdkconfig.defaults",
+      "firmware/espressif/sdkconfig.p4.defaults",
+      "firmware/espressif/sdkconfig.p4-d1001.defaults"
+    ],
+    "sdkconfig_defaults_env": "D1001_SDKCONFIG_DEFAULTS",
+    "app_store_size": "0x1800000",
+    "port_env": "D1001_PORT",
+    "baud_env": "D1001_BAUD",
+    "default_baud": 2000000,
+    "preview": false,
+    "flash": true,
+    "monitor": true
+  },
   "ksdiy-p4c5": {
     "description": "ESP32-P4 + KSDIY P4C5 4.3-inch portrait firmware",
     "target": "esp32p4",
@@ -106,6 +130,37 @@
     "flash": false,
     "monitor": false
   },
+  "candis": {
+    "description": "ESP32-S31 + Candis firmware",
+    "target": "esp32s31",
+    "chip_markers": [
+      "ESP32-S31"
+    ],
+    "build_dir": "build/host-esp32s31-candis",
+    "build_dir_env": "CANDIS_HOST_BUILD_DIR",
+    "sdkconfig_name": "sdkconfig.release",
+    "sdkconfig_env": "CANDIS_SDKCONFIG",
+    "sdkconfig_defaults": [
+      "firmware/espressif/sdkconfig.defaults",
+      "firmware/espressif/sdkconfig.candis.defaults"
+    ],
+    "sdkconfig_defaults_env": "CANDIS_SDKCONFIG_DEFAULTS",
+    "app_store_size": "0x0800000",
+    "port_env": "CANDIS_PORT",
+    "baud_env": "CANDIS_BAUD",
+    "default_baud": 460800,
+    "flash_before": "no-reset",
+    "application_usb_products": [
+      "MicroPixel Candis"
+    ],
+    "rom_usb_products": [
+      "ESP32-S31"
+    ],
+    "board_config": "CONFIG_MICROPIXEL_BOARD_CANDIS",
+    "preview": true,
+    "flash": true,
+    "monitor": true
+  },
   "esp-mosaico": {
     "description": "ESP32-S31 + ESP-Mosaico firmware",
     "target": "esp32s31",
@@ -132,6 +187,7 @@
     "rom_usb_products": [
       "ESP32-S31"
     ],
+    "board_config": "CONFIG_MICROPIXEL_BOARD_ESP_MOSAICO",
     "preview": true,
     "flash": true,
     "monitor": true
@@ -249,6 +305,28 @@
     "app_store_size": "0x1800000",
     "port_env": "WATCHER_S3_PORT",
     "baud_env": "WATCHER_S3_BAUD",
+    "default_baud": 921600,
+    "preview": true,
+    "flash": true,
+    "monitor": true
+  },
+  "wio-tracker-l2": {
+    "description": "Seeed Studio Wio Tracker L2 (DVT) Host",
+    "target": "esp32s3",
+    "chip_markers": [
+      "ESP32-S3"
+    ],
+    "build_dir": "build/host-esp32s3-wio-l2",
+    "build_dir_env": "WIO_L2_S3_HOST_BUILD_DIR",
+    "sdkconfig_name": "sdkconfig.release",
+    "sdkconfig_defaults": [
+      "firmware/espressif/sdkconfig.defaults",
+      "firmware/espressif/sdkconfig.s3.defaults",
+      "firmware/espressif/sdkconfig.s3-wio-l2.defaults"
+    ],
+    "app_store_size": "0x800000",
+    "port_env": "WIO_L2_S3_PORT",
+    "baud_env": "WIO_L2_S3_BAUD",
     "default_baud": 921600,
     "preview": true,
     "flash": true,

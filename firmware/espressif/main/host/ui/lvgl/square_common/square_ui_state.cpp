@@ -8,8 +8,10 @@
 #include "esp_memory_utils.h"
 #include "esp_timer.h"
 #include "host/ui/gesture_thresholds.hpp"
+#include "host/ui/lvgl/square_common/hall_card_ui.hpp"
 #include "host/ui/lvgl/square_common/host_ui_theme.hpp"
 #include "host/ui/lvgl/square_common/launch_screen_ui.hpp"
+#include "platform/lvgl/display/scanout_arbiter.hpp"
 #include "platform/lvgl/fonts/font_registry.hpp"
 #include "platform/lvgl/fonts/system_fonts.hpp"
 #include "platform/lvgl/lvgl_wakeup.hpp"
@@ -87,7 +89,7 @@ SquareSystemUiState::SquareSystemUiState(device::Input& physical_input,
       wifi_settings_ui(action_sheets),
       input_router(physical_input, static_cast<uint16_t>(profile.square.width),
                    static_cast<uint16_t>(profile.square.height)),
-      hall_cover_cache({.target_size = profile.square.hall_card_width,
+      hall_cover_cache({.target_size = static_cast<uint32_t>(HallCardCoverSize(profile.hall_card)),
                         .corner_radius = static_cast<uint32_t>(profile.hall_card.radius),
                         .top_background_rgb = theme::kHallBackground}),
       hall_cover_descriptors(g_hall_storage.cover_descriptors),
@@ -255,6 +257,55 @@ std::expected<void, host_ui::SystemUiError> SquareSystemUiState::ShowShutdown(Pr
     esp_lv_adapter_unlock();
     return {};
 }
+
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+std::expected<void, host_ui::SystemUiError> SquareSystemUiState::ShowPowerMenu(host_ui::SystemUiActionSink action_sink,
+                                                                               void* action_context) {
+    if (display == nullptr) {
+        return std::unexpected(host_ui::SystemUiError::kUnavailable);
+    }
+    // Acquire before locking LVGL: yielding exclusive scanout may need the
+    // presenter to composite its last Guest frame under the same LVGL lock.
+    const platform::lvgl::SystemScanoutScope scanout_scope;
+    if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return std::unexpected(host_ui::SystemUiError::kRenderFailed);
+    }
+    // Leaving a settings page can keep its rendered root as a backdrop after unbinding input.
+    power_menu_borrowed_pointer_ = !input_router.HasTouchSink(this);
+    SetHostPointerEnabledLocked(false);
+    if (!power_menu_ui.ShowLocked(action_sheets, profile.system_page, lv_display_get_layer_top(display), action_sink,
+                                  action_context)) {
+        SetHostPointerEnabledLocked(!power_menu_borrowed_pointer_);
+        power_menu_borrowed_pointer_ = false;
+        platform::lvgl::RequestDisplayRefresh(display);
+        esp_lv_adapter_unlock();
+        return std::unexpected(host_ui::SystemUiError::kRenderFailed);
+    }
+    SetHostPointerEnabledLocked(true);
+    esp_lv_adapter_unlock();
+    if (power_menu_borrowed_pointer_) {
+        BindPageInput(action_sink, action_context);
+    }
+    return {};
+}
+
+void SquareSystemUiState::DismissPowerMenu() {
+    if (display == nullptr || (!power_menu_borrowed_pointer_ && !power_menu_ui.Shown())) {
+        return;
+    }
+    const platform::lvgl::SystemScanoutScope scanout_scope;
+    if (power_menu_borrowed_pointer_) {
+        power_menu_borrowed_pointer_ = false;
+        UnbindPageInput(power_menu_ui.ActionContext());
+    }
+    if (display == nullptr || !power_menu_ui.Shown() || esp_lv_adapter_lock(-1) != ESP_OK) {
+        return;
+    }
+    power_menu_ui.DismissLocked();
+    platform::lvgl::RequestDisplayRefresh(display);
+    esp_lv_adapter_unlock();
+}
+#endif
 
 void SquareSystemUiState::ShowStartingScreenLocked() {
     lv_obj_t* starting_root = EnsureRootLocked(theme::kLoadingBackground);

@@ -44,6 +44,9 @@ struct I2sCodecAudioConfig final {
     // Always-on boards can reject a missing codec before publishing audio.
     // Power-gated boards leave this false and probe when the rail is enabled.
     bool probe_before_attach{};
+    // Reserve TX DMA when the board is configured. Idle shutdown keeps the
+    // configured channel disabled while the codec and amplifiers power down.
+    bool reserve_tx_dma{};
 };
 
 // Shared transport and lifecycle base for register-controlled I2S codecs.
@@ -81,6 +84,7 @@ class I2sCodecAudioSink : public AudioOutputPeripheral {
 
     [[nodiscard]] int AmplifierLevel(bool enabled) const;
     [[nodiscard]] esp_err_t SetAmplifier(bool enabled) const;
+    [[nodiscard]] esp_err_t PrepareTxChannel();
     [[nodiscard]] esp_err_t FailInitialization(esp_err_t status);
     static CodecControl& Control(const audio_codec_ctrl_if_t* interface);
     static int ControlOpen(const audio_codec_ctrl_if_t* interface, void*, int);

@@ -30,6 +30,7 @@ class Graphics final : public d::Graphics {
     bool ready_{}, suspended_{};
     void (*overlay_)(g::PixelSurface){};
     bool Present(g::PixelSurface surface);
+    int32_t PresentCandidate(const g::GuestScene& candidate, const d::TextureAccess& textures);
     void ReleaseReferences();
     void Drain();
     static void ReleaseWorker(void*);

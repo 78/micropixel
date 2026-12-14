@@ -2,10 +2,15 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string_view>
 
+extern "C" {
+#include "bflb_flash.h"
+#include "bflb_mtd.h"
+}
 #include "nvs.h"
 #include "runtime/services/app_storage.hpp"
 #include "storage.hpp"
@@ -15,9 +20,29 @@ constexpr unsigned kSector = 4096;
 using Partition = std::array<uint8_t, 8 * kSector>;
 Partition appstore;
 Partition media;
-bool fail_read = false;
+bool fail_read{}, fail_blank_scan{}, fail_write{}, fail_erase{};
+unsigned erase_calls{}, write_calls{};
 
-bool InBounds(unsigned offset, unsigned size) { return offset <= media.size() && size <= media.size() - offset; }
+bool Locate(uint32_t& addr, uint32_t size, Partition*& partition) {
+    partition = addr >= appstore.size() ? &media : &appstore;
+    if (partition == &media) addr -= appstore.size();
+    return addr <= partition->size() && size <= partition->size() - addr;
+}
+
+void Save(const char* name, uint32_t score) {
+    nvs_handle_t h{};
+    assert(nvs_open_from_partition("runtime_nvs", name, NVS_READWRITE, &h) == ESP_OK);
+    assert(nvs_set_u32(h, "score", score) == ESP_OK);
+    nvs_close(h);
+}
+
+void CheckScore(const char* name, uint32_t expected) {
+    nvs_handle_t h{};
+    assert(nvs_open_from_partition("runtime_nvs", name, NVS_READONLY, &h) == ESP_OK);
+    uint32_t score{};
+    assert(nvs_get_u32(h, "score", &score) == ESP_OK && score == expected);
+    nvs_close(h);
+}
 }  // namespace
 
 extern "C" {
@@ -33,32 +58,36 @@ int bflb_mtd_open(const char* name, bflb_mtd_handle_t* handle, unsigned int) {
 
 int bflb_mtd_close(bflb_mtd_handle_t) { return 0; }
 
-int bflb_mtd_info(bflb_mtd_handle_t, bflb_mtd_info_t* info) {
+int bflb_mtd_info(bflb_mtd_handle_t handle, bflb_mtd_info_t* info) {
+    info->offset = handle == &media ? appstore.size() : 0;
     info->size = media.size();
     return 0;
 }
 
-int bflb_mtd_read(bflb_mtd_handle_t handle, unsigned offset, unsigned size, uint8_t* data) {
-    if (!handle || fail_read || !InBounds(offset, size)) return -1;
-    const auto& partition = *static_cast<Partition*>(handle);
-    std::copy_n(partition.data() + offset, size, data);
+int bflb_flash_read(uint32_t offset, uint8_t* data, uint32_t size) {
+    Partition* partition{};
+    if (fail_read || !Locate(offset, size, partition)) return -1;
+    if (fail_blank_scan && partition == &media && offset == media.size() - 256 && size == 256) return -1;
+    std::copy_n(partition->data() + offset, size, data);
     return 0;
 }
 
-int bflb_mtd_write(bflb_mtd_handle_t handle, unsigned offset, unsigned size, const uint8_t* data) {
-    if (!handle || !InBounds(offset, size)) return -1;
-    auto& partition = *static_cast<Partition*>(handle);
+int bflb_flash_write(uint32_t offset, uint8_t* data, uint32_t size) {
+    ++write_calls;
+    Partition* partition{};
+    if (fail_write || !Locate(offset, size, partition)) return -1;
     for (unsigned i = 0; i < size; ++i) {
-        if ((partition[offset + i] & data[i]) != data[i]) return -1;
+        if (((*partition)[offset + i] & data[i]) != data[i]) return -1;
     }
-    std::copy_n(data, size, partition.data() + offset);
+    std::copy_n(data, size, partition->data() + offset);
     return 0;
 }
 
-int bflb_mtd_erase(bflb_mtd_handle_t handle, unsigned offset, unsigned size) {
-    if (!handle || !InBounds(offset, size) || offset % kSector != 0 || size % kSector != 0) return -1;
-    auto& partition = *static_cast<Partition*>(handle);
-    std::fill_n(partition.data() + offset, size, UINT8_MAX);
+int bflb_flash_erase(uint32_t offset, uint32_t size) {
+    ++erase_calls;
+    Partition* partition{};
+    if (fail_erase || !Locate(offset, size, partition) || offset % kSector || size % kSector) return -1;
+    std::fill_n(partition->data() + offset, size, UINT8_MAX);
     return 0;
 }
 }
@@ -80,6 +109,10 @@ int main(int argc, char** argv) {
         assert(!mpx_port::InitializeKv());
         assert(std::all_of(media.begin(), media.end(), [](auto byte) { return byte == UINT8_MAX; }));
         fail_read = false;
+        fail_blank_scan = true;
+        assert(!mpx_port::InitializeKv());
+        assert(erase_calls == 0 && write_calls == 0);
+        fail_blank_scan = false;
         assert(mpx_port::InitializeKv());
         return 0;
     }
@@ -97,6 +130,12 @@ int main(int argc, char** argv) {
     fail_read = true;
     assert(flash.Read(0, data) == std::unexpected(Error::kIo));
     fail_read = false;
+    fail_write = true;
+    assert(flash.Program(0, bundle) == std::unexpected(Error::kIo));
+    fail_write = false;
+    fail_erase = true;
+    assert(flash.Erase(0, kSector) == std::unexpected(Error::kIo));
+    fail_erase = false;
 
     constexpr auto app_id = "org.micropixel.flash-test";
     char name[NVS_NS_NAME_MAX_SIZE]{};
@@ -112,6 +151,19 @@ int main(int argc, char** argv) {
         assert(nvs_set_blob(handle, "data", bundle.data(), bundle.size()) == ESP_OK);
         assert(nvs_commit(handle) == ESP_OK);
         nvs_close(handle);
+        Save("survivor", 154);
+        const auto baseline = micropixel::runtime::ReadAppStorageUsage();
+        assert(baseline);
+        for (unsigned i = 0; i < 20; ++i) {
+            char removable[16];
+            std::snprintf(removable, sizeof(removable), "game-%u", i);
+            Save(removable, i);
+            assert(micropixel::runtime::EraseAppStorage(removable) == ESP_OK);
+            assert(micropixel::runtime::EraseAppStorage(removable) == ESP_OK);
+            const auto usage = micropixel::runtime::ReadAppStorageUsage();
+            assert(usage && usage->used_bytes == baseline->used_bytes);
+            CheckScore("survivor", 154);
+        }
         std::ofstream state(argv[2], std::ios::binary);
         state.write(reinterpret_cast<const char*>(appstore.data()), appstore.size());
         state.write(reinterpret_cast<const char*>(media.data()), media.size());
@@ -135,8 +187,9 @@ int main(int argc, char** argv) {
         assert(nvs_set_u32(handle, "counter", 18) == ESP_ERR_INVALID_STATE);
         nvs_close(handle);
         assert(micropixel::runtime::EraseAppStorage(app_id) == ESP_OK);
-        assert(nvs_open_from_partition("runtime_nvs", name, NVS_READONLY, &handle) == ESP_OK);
-        assert(nvs_get_u32(handle, "counter", &counter) == ESP_ERR_NVS_NOT_FOUND);
-        nvs_close(handle);
+        assert(nvs_open_from_partition("runtime_nvs", name, NVS_READONLY, &handle) == ESP_ERR_NVS_NOT_FOUND);
+        CheckScore("survivor", 154);
+        Save("after-remount", 200);
+        CheckScore("after-remount", 200);
     }
 }

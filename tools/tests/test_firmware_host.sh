@@ -185,11 +185,15 @@ build_and_run i2c_executor \
     "$workspace_root/tools/tests/test_i2c_executor.cpp" \
     "$workspace_root/firmware/espressif/main/platform/buses/i2c_executor.cpp"
 
+# Covers the removable-device subscriptions through a Guest handle as well, so the
+# sensor service is part of this target.
 build_and_run polled_vector_sensor \
     -iquote "$workspace_root/tools/tests/sensor_stubs" \
     "$workspace_root/tools/tests/test_polled_vector_sensor.cpp" \
     "$workspace_root/firmware/espressif/main/platform/sensors/polled_vector_sensor_peripheral.cpp" \
-    "$workspace_root/firmware/espressif/main/platform/sensors/polled_inertial_sensor_peripheral.cpp"
+    "$workspace_root/firmware/espressif/main/platform/sensors/polled_inertial_sensor_peripheral.cpp" \
+    "$workspace_root/firmware/espressif/main/runtime/services/sensor_service.cpp" \
+    "$workspace_root/firmware/espressif/main/device/device_services.cpp"
 
 build_and_run board_gpio \
     -pthread \
@@ -330,7 +334,9 @@ build_and_run guest_ui \
     -I "$workspace_root/guest"
 
 build_and_run serial_transport \
-    "$workspace_root/tools/tests/test_serial_transport.cpp"
+    -iquote "$workspace_root/tools/tests/tinyusb_stubs" \
+    "$workspace_root/tools/tests/test_serial_transport.cpp" \
+    "$workspace_root/firmware/espressif/main/platform/transports/tinyusb_cdc_local_control.cpp"
 
 build_and_run control_curves \
     "$workspace_root/tools/tests/test_control_curves.cpp"
@@ -340,10 +346,12 @@ build_and_run synth_mixer \
     "$workspace_root/tools/tests/test_synth_mixer.cpp" \
     "$workspace_root/firmware/espressif/main/platform/audio/audio_mixer.cpp"
 
-build_and_run system_shell \
-    -pthread \
-    "$workspace_root/tools/tests/test_system_shell.cpp" \
+system_shell_sources=(
+    "$workspace_root/tools/tests/test_system_shell.cpp"
     "$workspace_root/firmware/espressif/main/host/ui/system_shell.cpp"
+)
+build_and_run system_shell -pthread "${system_shell_sources[@]}"
+build_and_run system_shell_power_menu -pthread -DCONFIG_MICROPIXEL_POWER_KEY_MENU=1 "${system_shell_sources[@]}"
 
 build_and_run system_locale \
     "$workspace_root/tools/tests/test_system_locale.cpp" \
@@ -411,9 +419,10 @@ build_and_run power_policy \
 build_and_run rx8130_codec \
     "$workspace_root/tools/tests/test_rx8130_codec.cpp"
 
-# Reviewed Tab5 hardware fixes: the INA226 must leave power-down, the RX8130
+# Reviewed hardware fixes: the INA226 must leave power-down, the RX8130
 # voltage-loss flag must only be cleared deliberately, and the RTC policy must
-# never write from an untrustworthy clock.
+# never write from an untrustworthy clock. The policy runs for both boards
+# that read the flag: Tab5, and Candis, which reads it after the calendar.
 build_and_run ina226_driver \
     -iquote "$workspace_root/tools/tests/device_stubs" \
     "$workspace_root/tools/tests/test_ina226_driver.cpp" \
@@ -432,7 +441,16 @@ build_and_run rtc_clock_policy \
     "$workspace_root/tools/tests/test_rtc_clock_policy.cpp" \
     "$workspace_root/tools/tests/device_stubs/fake_i2c_bus.cpp" \
     "$workspace_root/firmware/espressif/main/platform/drivers/rtc/rx8130.cpp" \
+    "$workspace_root/firmware/espressif/main/platform/boards/candis/rtc_clock.cpp" \
     "$workspace_root/firmware/espressif/main/platform/boards/m5stack-tab5/rtc_clock.cpp"
+
+build_and_run tg28_esp_driver \
+    -iquote "$workspace_root/tools/tests/device_stubs" \
+    -DESP_ERR_INVALID_RESPONSE=0x108 \
+    -DESP_ERR_NOT_SUPPORTED=0x106 \
+    "$workspace_root/tools/tests/test_tg28_esp_driver.cpp" \
+    "$workspace_root/tools/tests/device_stubs/fake_i2c_bus.cpp" \
+    "$workspace_root/firmware/espressif/main/platform/drivers/power/tg28_esp.cpp"
 
 build_and_run sector_block_storage \
     "$workspace_root/tools/tests/test_sector_block_storage.cpp" \

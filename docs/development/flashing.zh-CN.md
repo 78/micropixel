@@ -1,6 +1,6 @@
 # Host 固件构建与烧录指南
 
-本文说明如何构建和烧录 Metalio-Claw4（ESP32-P4）产品固件，以及 ESP-Mosaico（ESP32-S31）、
+本文说明如何构建和烧录 Metalio-Claw4（ESP32-P4）产品固件，以及 ESP-Mosaico、Candis（ESP32-S31）、
 ESP32-S3-BOX-3、立创开发板 SZPI ESP32-S3 和 M5Stack CoreS3 固件。以下命令均在仓库根目录执行。
 
 ## 1. 准备环境
@@ -152,6 +152,49 @@ down/up 且 pressed/released 状态同步；v1.0 的 Demo Devices 页选择 `Ora
 触摸、音频、电源和调试脚冲突。
 如果 ESP-IDF preview 自身出现源码/header 不同步，应更新或重装对应 SDK，不在项目仓库中修补本机 IDF。
 
+## ESP32-S31 / Candis
+
+Candis 与 ESP-Mosaico 同为 ESP32-S31 target，使用独立的 `candis` profile、独立的板级
+[`sdkconfig.candis.defaults`](../../firmware/espressif/sdkconfig.candis.defaults)和分区表
+`partitions.s31.csv`。
+
+```sh
+bash tools/s31.sh build-host candis
+bash tools/s31.sh flash-host candis /dev/cu.usbmodemXXXX
+bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX
+bash tools/s31.sh monitor candis /dev/cu.usbmodemXXXX --reset  # 请求复位后监听应用 CDC
+python3 tools/micropixel --transport usb --port /dev/cu.usbmodemXXXX screenshot --output screenshot.jpg
+bash tools/s31.sh fullclean-host candis  # 仅在需要清除 Candis 构建缓存时使用
+```
+
+`build-host`、`flash-host`、`monitor` 和 `fullclean-host` 的第一个参数是板名，省略时为 ESP-Mosaico。
+默认构建目录为 `build/host-esp32s31-candis`，可用 `CANDIS_HOST_BUILD_DIR` 指定。
+只有一台设备且应用 USB 产品名为 `MicroPixel Candis` 时，可以省略端口。Candis 与 ESP-Mosaico
+共用 ROM 产品名 `ESP32-S31`。处于下载模式或使用通用 USB 串口时，用位置参数或 `CANDIS_PORT`
+指明已确认的设备。工具在打开端口前核对应用 BIN 的板型、镜像完整性及配套 ELF 的 SHA-256。
+旧版镜像通过其固件目标名和 USB 产品名识别板型。默认 `CANDIS_BAUD=460800`。
+Candis 应用的 USB 串号取自六字节出厂 MAC。从旧固件升级后，按串号保存的端口路径可能变化，可在原 USB 物理位置重新选择端口。
+
+板载 USB-C 连接的是 USB OTG，没有 UART0 下载。应用模式下，`flash-host candis` 通过 DTR/RTS
+握手请求切换到 ROM 下载，并跟随同一 USB 物理位置。系统未提供位置时，工具等待应用口消失，
+在枚举窗口内只接受唯一新增的 ROM 口。首次烧录或应用固件无法启动时，按住 BOOT 再给 PWRON 上电进入 ROM 下载。
+如果应用串口断开后一直没有枚举 ROM 串口，重新插拔板载 USB-C 后再识别端口。
+默认监视命令直接监听 CDC；需要主动复位时使用 `--reset`。应用 CDC 重新枚举前的输出可能缺失。
+
+UART0 焊盘在启动后用作 Dock 的 I²C 总线，不能同时接串口。`monitor`、`esptool` 和
+`micropixel` 本地控制共用同一个 CDC 端口，同一时刻只能有一个程序打开它。
+
+### 首版的行为边界
+
+- **TF 卡**：卡槽在每次 Dock 接入时读一次，App Store 的存储集只在开机时发布一次。开机时 Dock 已接好、
+  卡已插好，这张卡才会成为 App Store 的存储。开机时卡槽为空，之后在 Dock 保持连接的情况下插卡不会
+  重新识别；重新接上 Dock 或重启才可以。开机后才接入的 Dock 上的卡可以挂载，但不会成为 App Store 的
+  存储，日志为 `card ready, but the App Store keeps the storage set published at boot`。
+- **运输模式**：长按 PWRON 1.5 秒弹出电源菜单，选择运输模式后固件先清 TG28-ESP 的 `BATFET_pwroff_en`
+  （REG12 bit 3）再软关机，电池与系统断开（厂商数据约 40 µA）。清这一位失败时固件照常关机，但电池仍然
+  接入，关机电流是普通关机的值。日志用 `battery isolated for storage` 和
+  `transport mode ends as an ordinary power-off; the battery stays connected` 区分两种结果。
+
 ## ESP32-P4 / 酷世DIY ESP32-P4C5 4.3 寸
 
 板载 ESP32-P4 v3.x（400 MHz）、16 MiB Flash、480x800 ST7102 MIPI-DSI 屏、ST7123 触摸、ES8311 音频输出、
@@ -225,6 +268,16 @@ M5Stack CoreS3 使用 Quad PSRAM、ILI9342C/FT6336U、AW88298 和 AXP2101/AW9523
 bash tools/s3.sh build-host cores3
 bash tools/s3.sh flash-host cores3 /dev/cu.usbmodemXXXX
 bash tools/s3.sh monitor cores3 /dev/cu.usbmodemXXXX --reset
+```
+
+Seeed Studio Wio Tracker L2（DVT）使用 ESP32-S3、16 MiB Flash 和标准 S3 的 8 MiB
+`app_store`。NV3031B 面板通过 MADCTL 以 320×240 横屏显示。已安装 MicroPixel 的板可先用
+`tools/micropixel --transport usb --port PORT device status` 核对板型，再按 MAC 核对烧录端口。
+
+```sh
+bash tools/s3.sh build-host wio
+bash tools/s3.sh flash-host wio /dev/cu.usbmodemXXXX
+bash tools/s3.sh monitor wio /dev/cu.usbmodemXXXX --reset
 ```
 
 SenseCAP Watcher 是 412×412 圆形屏（SPD2010、QSPI），圆形几何由 `square_412` profile 提供：共享布局按
@@ -323,6 +376,39 @@ PIN13/PIN14/PIN24（G38/G37/G35）是 SoC strapping 脚（G37/G38 同时是 RXD0
 ExtPort2 的 G31/G32 与 G20/G21/G34 保持保留：当前没有 I²C 或串口 Service，不把它们公开为 Guest GPIO。
 PWM 只有两个槽（LEDC timer2/ch2、timer3/ch3），同一时刻最多两根线用 PWM；Guest 侧最多同时打开
 16 个 GPIO handle。
+
+## Seeed reTerminal D1001（ESP32-P4）
+
+D1001 使用 profile `reterminal-d1001`，包装入口是 `tools/d1001.sh`：
+
+```sh
+bash tools/d1001.sh build-host
+bash tools/d1001.sh flash-host "$D1001_PORT"   # 保留 app_store
+bash tools/d1001.sh monitor "$D1001_PORT"      # 默认带 --reset
+bash tools/d1001.sh build-apps
+bash tools/d1001.sh flash-apps "$D1001_PORT"
+bash tools/d1001.sh flash-all "$D1001_PORT"    # 新设备首次烧录
+```
+
+环境变量：`D1001_HOST_BUILD_DIR`、`D1001_SDKCONFIG`、`D1001_SDKCONFIG_DEFAULTS`、`D1001_PORT`、
+`D1001_BAUD`、`D1001_GUESTS_OUTPUT_DIR`。脚本同样加载仓库根 `.env`，显式环境变量优先。
+
+量产 D1001 固定为 ESP32-P4 v3.x、32 MiB flash，profile 直接使用 400 MHz /
+PSRAM 250 MHz 和 `partitions.p4.csv`（24 MiB app_store），没有其他硬件变体需要切换。
+32 MiB 布局必须保留 `CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH` 和
+`CONFIG_IDF_EXPERIMENTAL_FEATURES`，否则 BundleFS 无法映射 16 MiB 以上的 app_store 数据。
+
+C6 通过 ESP-Hosted SDIO 提供 Wi-Fi，C6 从机固件必须与
+MicroPixel 的 `espressif/esp_hosted ~2` 主版本匹配；C6 串口是 UART TXD0 48 / RXD0 47、BOOT 12。
+
+MVP 板级范围：JD9365 800×1280 竖屏、GSL3670 触控、PCA9535 电源/复位时序、绿色电源键、
+App Hall/Guest 图形、USB 本地控制与 C6 Wi-Fi。音频、SD 卡、电池、RTC、IMU 仍按后续里程碑接入。
+GSL3670 触控依赖外部组件 `wvirgil123/esp_lcd_touch_gsl3670`：组件包含 Silead 的
+GPL-2.0-or-later 坐标校正/多指算法，以及 Seeed 以 Apache-2.0 提供的控制器固件。
+组件不进入本仓库；`CONFIG_MICROPIXEL_D1001_ENABLE_GSL3670` 默认开启，启用后
+D1001 固件属于包含 GPL 代码的组合作品。开发阶段 manifest 使用同级目录
+`override_path`，组件发布到 ESP Component Registry 后删除该 override。
+固件加载或探测失败只会关闭触控，不会阻止显示、背光和 USB 启动。
 
 ## 4. 完整烧录 Host 和五个示例 App
 

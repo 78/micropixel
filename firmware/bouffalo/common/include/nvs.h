@@ -45,7 +45,7 @@ esp_err_t nvs_get_str(nvs_handle_t, const char *, char *, size_t *);
 esp_err_t nvs_set_blob(nvs_handle_t, const char *, const void *, size_t);
 esp_err_t nvs_find_key(nvs_handle_t, const char *, nvs_type_t *);
 esp_err_t nvs_erase_key(nvs_handle_t, const char *);
-esp_err_t nvs_erase_all(nvs_handle_t);
+esp_err_t mpx_nvs_remove_namespace(const char *);
 esp_err_t nvs_commit(nvs_handle_t);
 esp_err_t nvs_entry_find_in_handle(nvs_handle_t, nvs_type_t, nvs_iterator_t *);
 esp_err_t nvs_entry_info(nvs_iterator_t, nvs_entry_info_t *);

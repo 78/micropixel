@@ -32,3 +32,7 @@ list(APPEND micropixel_sources
     "host/ui/system_settings_store.cpp"
     "host/ui/system_shell.cpp"
 )
+
+if(CONFIG_MICROPIXEL_POWER_KEY_MENU)
+    list(APPEND micropixel_sources "host/ui/lvgl/square_common/power_menu_ui.cpp")
+endif()
