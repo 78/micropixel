@@ -108,16 +108,28 @@ int32_t Graphics::Submit(const uint8_t* bytes, uint32_t n, const d::TextureAcces
         return oom;
     if (!scene_) scene_.emplace(storage_.SceneView());
     if (!compositor_) compositor_.emplace(storage_.SurfaceView(), pixels_, g::DamageMergePolicy{256, 48000}, &text_);
-    int32_t result = scene_->Apply(
+    struct Submission {
+        Graphics* graphics;
+        const d::TextureAccess& textures;
+    } submission{this, t};
+    return scene_->Apply(
         bytes, n, LCD_W, LCD_H, t.resolve, t.context,
-        [](void* c, micropixel_font_handle_t f) { return ((Graphics*)c)->fonts_.ResolveGuestHandle(f) != nullptr; },
-        this);
-    if (result != ok) return result;
+        [](void* context, micropixel_font_handle_t font) {
+            return static_cast<Graphics*>(context)->fonts_.ResolveGuestHandle(font) != nullptr;
+        },
+        this,
+        [](void* context, const g::GuestScene& candidate) {
+            auto& submit = *static_cast<Submission*>(context);
+            return submit.graphics->PresentCandidate(candidate, submit.textures);
+        },
+        &submission);
+}
+int32_t Graphics::PresentCandidate(const g::GuestScene& candidate, const d::TextureAccess& t) {
     micropixel_texture_handle_t next[32]{};
     micropixel_font_handle_t nf[12]{};
     size_t nt = 0, nfc = 0;
-    for (uint16_t j = 0; j < scene_->NodeCount(); ++j) {
-        auto& node = scene_->Nodes()[j];
+    for (uint16_t j = 0; j < candidate.NodeCount(); ++j) {
+        const auto& node = candidate.Nodes()[j];
         if (node.kind == g::GuestSceneNodeKind::kTexture ||
             (node.kind == g::GuestSceneNodeKind::kSpriteBatch && node.texture_handle)) {
             bool exists = false;
@@ -138,14 +150,14 @@ int32_t Graphics::Submit(const uint8_t* bytes, uint32_t n, const d::TextureAcces
     size_t rt = 0, rf = 0;
     while (rf < nfc && fonts_.RetainSceneFont(nf[rf])) ++rf;
     if (rf == nfc)
-        while (rt < nt && t.retain && t.retain(t.context, next[rt])) ++rt;
+        while (rt < nt && t.retain && t.release && t.retain(t.context, next[rt])) ++rt;
     if (rf != nfc || rt != nt) {
         for (size_t j = 0; j < rf; ++j) fonts_.ReleaseSceneFont(nf[j]);
         for (size_t j = 0; j < rt; ++j) t.release(t.context, next[j]);
         return oom;
     }
     auto dest = Acquire();
-    auto composed = compositor_->PresentScene(*scene_, dest, t.resolve, t.context);
+    auto composed = compositor_->PresentScene(candidate, dest, t.resolve, t.context);
     if (composed.status != g::AppSurfaceStatus::kOk || (!suspended_ && !Present(dest))) {
         for (size_t j = 0; j < rf; ++j) fonts_.ReleaseSceneFont(nf[j]);
         for (size_t j = 0; j < rt; ++j) t.release(t.context, next[j]);

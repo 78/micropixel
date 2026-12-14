@@ -278,6 +278,39 @@ struct SceneStorage final {
                                 node_marks, instance_marks, container_marks, text}};
 };
 
+void RejectedPresentationLeavesTheSamePatchRetryable() {
+    SceneStorage<4U, 8U, 4U, 32U> storage;
+    auto& scene = storage.scene;
+    Message keyframe(MICROPIXEL_GRAPHICS_SCENE_KEYFRAME, 5U, 0U, 1U, 1U, 0U);
+    keyframe.Add(Background(0U));
+    keyframe.AddText(0U, kContentMask | kKind, "original");
+    const auto& original = keyframe.Finish();
+    assert(scene.Apply(original.data(), original.size(), 8, 4, ResolveBitmap, nullptr, ValidateFont, nullptr) ==
+           MICROPIXEL_STATUS_OK);
+
+    Message patch(MICROPIXEL_GRAPHICS_SCENE_PATCH, 5U, 1U, 2U, 1U, 0U);
+    patch.AddText(0U, MICROPIXEL_GRAPHICS_SCENE_NODE_CONTENT, "candidate");
+    const auto& update = patch.Finish();
+    const auto used = scene.TextUsed();
+    const auto apply = [&](int32_t status) {
+        return scene.Apply(
+            update.data(), update.size(), 8, 4, ResolveBitmap, nullptr, ValidateFont, nullptr,
+            [](void* context, const graphics::GuestScene& candidate) {
+                assert(candidate.Revision() == 2U);
+                assert(std::string_view(candidate.Text(candidate.Nodes()[0])) == "candidate");
+                return *static_cast<int32_t*>(context);
+            },
+            &status);
+    };
+    for (int32_t failure : {MICROPIXEL_STATUS_RESOURCE_EXHAUSTED, MICROPIXEL_STATUS_INTERNAL}) {
+        assert(apply(failure) == failure);
+        assert(scene.Revision() == 1U && scene.TextUsed() == used);
+        assert(std::string_view(scene.Text(scene.Nodes()[0])) == "original");
+    }
+    assert(apply(MICROPIXEL_STATUS_OK) == MICROPIXEL_STATUS_OK);
+    assert(scene.Revision() == 2U && std::string_view(scene.Text(scene.Nodes()[0])) == "candidate");
+}
+
 void KeyframeAndPatchesAreAtomicAndRevisioned() {
     SceneStorage<4U, 8U> storage;
     graphics::GuestScene& scene = storage.scene;
@@ -780,6 +813,7 @@ void TextLivesInTheArenaAcrossPatches() {
 }
 
 int main() {
+    RejectedPresentationLeavesTheSamePatchRetryable();
     KeyframeAndPatchesAreAtomicAndRevisioned();
     TextLivesInTheArenaAcrossPatches();
     WideViewportTranslationIsAcceptedButRemainsCanvasBounded();
