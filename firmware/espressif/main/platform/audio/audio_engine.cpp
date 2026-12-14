@@ -137,7 +137,7 @@ bool HasOutputDemand() { return ShouldRunAudioOutput(AppKeepsOutputActive(), Has
 AudioChunkState FillAudioChunk(AudioTaskBuffers& buffers) {
     std::memset(buffers.output_frames, 0, sizeof(buffers.output_frames));
     if (xSemaphoreTake(State().voices_mutex, portMAX_DELAY) != pdTRUE) {
-        return {};
+        return AudioChunkState{};
     }
     AudioChunkState chunk{};
     if (!State().suspended.load(std::memory_order_acquire)) {
@@ -355,6 +355,17 @@ esp_err_t AudioEngine::Initialize(AudioOutputPeripheral& sink, uint32_t sample_r
     }
     State().task.store(task, std::memory_order_release);
     return ESP_OK;
+}
+
+bool AudioEngine::WaitUntilReady(uint32_t timeout_ms) const {
+    const TickType_t started = xTaskGetTickCount();
+    const TickType_t timeout = pdMS_TO_TICKS(timeout_ms);
+    for (;;) {
+        const auto state = State().engine_state.load(std::memory_order_acquire);
+        if (state != EngineState::kInitializing) return state == EngineState::kReady;
+        if (static_cast<TickType_t>(xTaskGetTickCount() - started) >= timeout) return false;
+        vTaskDelay(1);
+    }
 }
 
 void AudioEngine::SetMasterVolumePercent(uint8_t percent) {
