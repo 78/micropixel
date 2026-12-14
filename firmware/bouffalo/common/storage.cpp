@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "storage.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -47,16 +48,30 @@ bool Name(const char* s) {
             return false;
     return true;
 }
+int FlashWrite(uint32_t address, std::span<const uint8_t> bytes) {
+    const auto source = reinterpret_cast<uintptr_t>(bytes.data());
+    if (source < FLASH_XIP_BASE || source >= FLASH_XIP_END) {
+        return bflb_flash_write(address, const_cast<uint8_t*>(bytes.data()), bytes.size());
+    }
+    // The controller temporarily disables XIP during programming.
+    uint8_t ram[64];
+    while (!bytes.empty()) {
+        const size_t count = std::min(sizeof(ram), bytes.size());
+        std::memcpy(ram, bytes.data(), count);
+        const int status = bflb_flash_write(address, ram, count);
+        if (status != 0) return status;
+        address += count;
+        bytes = bytes.subspan(count);
+    }
+    return 0;
+}
 int Read(const lfs_config* c, lfs_block_t b, lfs_off_t o, void* d, lfs_size_t n) {
     std::lock_guard g(flash_lock);
     return bflb_flash_read(kv_offset + b * c->block_size + o, static_cast<uint8_t*>(d), n) == 0 ? 0 : LFS_ERR_IO;
 }
 int Prog(const lfs_config* c, lfs_block_t b, lfs_off_t o, const void* d, lfs_size_t n) {
     std::lock_guard g(flash_lock);
-    return bflb_flash_write(kv_offset + b * c->block_size + o, const_cast<uint8_t*>(static_cast<const uint8_t*>(d)),
-                            n) == 0
-               ? 0
-               : LFS_ERR_IO;
+    return FlashWrite(kv_offset + b * c->block_size + o, {static_cast<const uint8_t*>(d), n}) == 0 ? 0 : LFS_ERR_IO;
 }
 int Erase(const lfs_config* c, lfs_block_t b) {
     std::lock_guard g(flash_lock);
@@ -163,7 +178,7 @@ std::expected<void, micropixel::device::BlockStorageError> FlashStorage::Program
     if (o > geometry_.size_bytes || d.size() > geometry_.size_bytes - o) return std::unexpected(E::kInvalidArgument);
     if (d.empty()) return {};
     std::lock_guard g(flash_lock);
-    if (bflb_flash_write(offset_ + o, const_cast<uint8_t*>(d.data()), d.size())) return std::unexpected(E::kIo);
+    if (FlashWrite(offset_ + o, d)) return std::unexpected(E::kIo);
     return {};
 }
 std::expected<void, micropixel::device::BlockStorageError> FlashStorage::Erase(uint64_t o, uint64_t n) {

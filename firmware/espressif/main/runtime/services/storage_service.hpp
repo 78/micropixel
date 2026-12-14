@@ -7,6 +7,7 @@
 #include "nvs.h"
 #include "runtime/bundle/bundle_reader.h"
 #include "runtime/services/service_result.hpp"
+#include "sdkconfig.h"
 
 namespace micropixel::runtime {
 
