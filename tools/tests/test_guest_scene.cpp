@@ -10,6 +10,9 @@
 #include "device/contracts/graphics.hpp"
 #include "platform/graphics/guest_scene.hpp"
 #include "runtime/scene_delta.hpp"
+#ifdef TEST_BOUFFALO_SCENE_REFERENCES
+#include "scene_references.hpp"
+#endif
 
 namespace graphics = micropixel::platform::graphics;
 
@@ -277,6 +280,150 @@ struct SceneStorage final {
     graphics::GuestScene scene{{nodes, instances, containers, order, node_changes, instance_changes, container_changes,
                                 node_marks, instance_marks, container_marks, text}};
 };
+
+void RejectedPresentationLeavesTheSamePatchRetryable() {
+    SceneStorage<4U, 8U, 4U, 32U> storage;
+    auto& scene = storage.scene;
+    Message keyframe(MICROPIXEL_GRAPHICS_SCENE_KEYFRAME, 5U, 0U, 1U, 1U, 0U);
+    keyframe.Add(Background(0U));
+    keyframe.AddText(0U, kContentMask | kKind, "original");
+    const auto& original = keyframe.Finish();
+    assert(scene.Apply(original.data(), original.size(), 8, 4, ResolveBitmap, nullptr, ValidateFont, nullptr) ==
+           MICROPIXEL_STATUS_OK);
+
+    Message patch(MICROPIXEL_GRAPHICS_SCENE_PATCH, 5U, 1U, 2U, 1U, 0U);
+    patch.AddText(0U, MICROPIXEL_GRAPHICS_SCENE_NODE_CONTENT, "candidate");
+    const auto& update = patch.Finish();
+    const auto used = scene.TextUsed();
+    const auto apply = [&](int32_t status) {
+        return scene.Apply(
+            update.data(), update.size(), 8, 4, ResolveBitmap, nullptr, ValidateFont, nullptr,
+            [](void* context, const graphics::GuestScene& candidate) {
+                assert(candidate.Revision() == 2U);
+                assert(std::string_view(candidate.Text(candidate.Nodes()[0])) == "candidate");
+                return *static_cast<int32_t*>(context);
+            },
+            &status);
+    };
+    for (int32_t failure : {MICROPIXEL_STATUS_RESOURCE_EXHAUSTED, MICROPIXEL_STATUS_INTERNAL}) {
+        assert(apply(failure) == failure);
+        assert(scene.Revision() == 1U && scene.TextUsed() == used);
+        assert(std::string_view(scene.Text(scene.Nodes()[0])) == "original");
+    }
+    assert(apply(MICROPIXEL_STATUS_OK) == MICROPIXEL_STATUS_OK);
+    assert(scene.Revision() == 2U && std::string_view(scene.Text(scene.Nodes()[0])) == "candidate");
+}
+
+#ifdef TEST_BOUFFALO_SCENE_REFERENCES
+void BouffaloKeepsAcceptedSceneReferencesUntilPresentationSucceeds() {
+    SceneStorage<2U, 2U> storage;
+    auto& scene = storage.scene;
+    struct Counters {
+        std::array<unsigned, 9> textures{};
+        unsigned fonts{};
+        bool reject_texture{};
+        bool reject_present{};
+        unsigned presents{};
+        mpx_port::SceneReferences references;
+        bool RetainSceneFont(micropixel_font_handle_t font) {
+            assert(font == 1U);
+            ++fonts;
+            return true;
+        }
+        void ReleaseSceneFont(micropixel_font_handle_t font) {
+            assert(font == 1U && fonts > 0);
+            --fonts;
+        }
+    } counters;
+
+    const auto submit = [&](const std::vector<uint8_t>& bytes) {
+        return scene.Apply(
+            bytes.data(), bytes.size(), 8, 4, ResolveBitmap, nullptr, ValidateFont, nullptr,
+            [](void* context, const graphics::GuestScene& candidate) {
+                auto& state = *static_cast<Counters*>(context);
+                micropixel::device::TextureAccess access{
+                    .context = context,
+                    .resolve = ResolveBitmap,
+                    .retain =
+                        [](void* ctx, micropixel_texture_handle_t texture) {
+                            auto& current = *static_cast<Counters*>(ctx);
+                            if (current.reject_texture) return false;
+                            ++current.textures.at(texture);
+                            return true;
+                        },
+                    .release =
+                        [](void* ctx, micropixel_texture_handle_t texture) {
+                            auto& count = static_cast<Counters*>(ctx)->textures.at(texture);
+                            assert(count > 0U);
+                            --count;
+                        },
+                };
+                return state.references.Replace(candidate, access, state, [&] {
+                    ++state.presents;
+                    const auto handle = candidate.Nodes()[0].texture_handle;
+                    assert(state.textures[handle] == 1U);
+                    assert(state.textures[7U] == 1U);
+                    assert(state.fonts == candidate.Revision());
+                    return state.reject_present ? MICROPIXEL_STATUS_INTERNAL : MICROPIXEL_STATUS_OK;
+                });
+            },
+            &counters);
+    };
+
+    micropixel_graphics_scene_texture_record_t texture{
+        .node =
+            {
+                .record = {.opcode = MICROPIXEL_GRAPHICS_SCENE_OP_TEXTURE, .size = sizeof(texture)},
+                .node_id = 0U,
+                .flags = MICROPIXEL_GRAPHICS_SCENE_NODE_VISIBLE,
+                .property_mask = kContentMask | kKind,
+            },
+        .x = 2,
+        .y = 1,
+        .width = 2,
+        .height = 2,
+        .texture_handle = 7U,
+        .source_width = 2,
+        .source_height = 2,
+        .opacity = 255U,
+    };
+    Message original(MICROPIXEL_GRAPHICS_SCENE_KEYFRAME, 1U, 0U, 1U, 2U, 0U);
+    original.Add(Background(0U));
+    original.Add(texture);
+    original.AddText(1U, kContentMask | kKind, "original");
+    assert(submit(original.Finish()) == MICROPIXEL_STATUS_OK);
+
+    Message patch(MICROPIXEL_GRAPHICS_SCENE_PATCH, 1U, 1U, 2U, 2U, 0U);
+    texture.node.property_mask = MICROPIXEL_GRAPHICS_SCENE_NODE_CONTENT;
+    texture.texture_handle = 8U;
+    patch.Add(texture);
+    patch.AddText(1U, MICROPIXEL_GRAPHICS_SCENE_NODE_CONTENT, "candidate");
+    const auto& update = patch.Finish();
+    const auto check_original = [&] {
+        assert(scene.Revision() == 1U && scene.Nodes()[0].texture_handle == 7U);
+        assert(counters.textures[7U] == 1U && counters.textures[8U] == 0U && counters.fonts == 1U);
+    };
+
+    counters.reject_texture = true;
+    assert(submit(update) == MICROPIXEL_STATUS_RESOURCE_EXHAUSTED);
+    assert(counters.presents == 1U);
+    check_original();
+
+    counters.reject_texture = false;
+    counters.reject_present = true;
+    assert(submit(update) == MICROPIXEL_STATUS_INTERNAL);
+    assert(counters.presents == 2U);
+    check_original();
+
+    counters.reject_present = false;
+    assert(submit(update) == MICROPIXEL_STATUS_OK);
+    assert(scene.Revision() == 2U && scene.Nodes()[0].texture_handle == 8U);
+    assert(counters.presents == 3U);
+    assert(counters.textures[7U] == 0U && counters.textures[8U] == 1U && counters.fonts == 1U);
+    counters.references.Release(counters);
+    assert(counters.textures[8U] == 0U && counters.fonts == 0U);
+}
+#endif
 
 void KeyframeAndPatchesAreAtomicAndRevisioned() {
     SceneStorage<4U, 8U> storage;
@@ -780,6 +927,10 @@ void TextLivesInTheArenaAcrossPatches() {
 }
 
 int main() {
+    RejectedPresentationLeavesTheSamePatchRetryable();
+#ifdef TEST_BOUFFALO_SCENE_REFERENCES
+    BouffaloKeepsAcceptedSceneReferencesUntilPresentationSucceeds();
+#endif
     KeyframeAndPatchesAreAtomicAndRevisioned();
     TextLivesInTheArenaAcrossPatches();
     WideViewportTranslationIsAcceptedButRemainsCanvasBounded();

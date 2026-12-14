@@ -103,12 +103,13 @@ class GuestScene final {
     // the committed scene stay readable until the following compaction.
     void CompactText();
 
-    GuestScene(const GuestScene&) = delete;
-    GuestScene& operator=(const GuestScene&) = delete;
-
+    // The optional accept callback may reject a validated scene before publication.
+    // On rejection, the committed nodes, text and revision remain available.
+    using AcceptScene = int32_t (*)(void*, const GuestScene&);
     [[nodiscard]] int32_t Apply(const uint8_t* bytes, uint32_t length, int32_t logical_width, int32_t logical_height,
                                 device::BitmapResolver bitmap_resolver, void* bitmap_context,
-                                device::FontValidator font_validator, void* font_context);
+                                device::FontValidator font_validator, void* font_context, AcceptScene accept = nullptr,
+                                void* accept_context = nullptr);
     void Reset();
 
     [[nodiscard]] const GuestSceneNode* Nodes() const { return current_; }
@@ -147,6 +148,12 @@ class GuestScene final {
     }
 
    private:
+    GuestScene(const GuestScene&) = default;
+    GuestScene& operator=(const GuestScene&) = default;
+    [[nodiscard]] int32_t ApplyCandidate(const uint8_t* bytes, uint32_t length, int32_t logical_width,
+                                         int32_t logical_height, device::BitmapResolver bitmap_resolver,
+                                         void* bitmap_context, device::FontValidator font_validator,
+                                         void* font_context);
     [[nodiscard]] bool ValidateResult(device::BitmapResolver bitmap_resolver, void* bitmap_context,
                                       device::FontValidator font_validator, void* font_context, uint16_t node_count,
                                       uint16_t container_count, uint16_t batch_instance_count);
