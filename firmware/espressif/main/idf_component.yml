@@ -55,6 +55,12 @@ dependencies:
     override_path: "../patched_components/esp_lcd_touch_spd2010"
     rules:
       - if: "target == esp32s3"
+  # Board-local QSPI driver and licenses are in patched_components.
+  espressif/esp_lcd_nv3031b:
+    version: "1.0.1"
+    override_path: "../patched_components/esp_lcd_nv3031b"
+    rules:
+      - if: "target == esp32s3"
   espressif/icm42670:
     version: "^2.0.2"
     rules:
@@ -119,3 +125,28 @@ dependencies:
     version: "^1.0.1"
     rules:
       - if: "target == esp32p4"
+  # Seeed reTerminal D1001 panel driver. The vendor 8-inch init table lives in
+  # the board directory; the driver itself is the upstream component.
+  espressif/esp_lcd_jd9365:
+    version: "~2.0.2"
+    rules:
+      - if: "target == esp32p4"
+      - if: "$CONFIG{MICROPIXEL_BOARD_RETERMINAL_D1001} == True"
+  # GSL3670 touch: GPL-2.0-or-later component, kept out of this Apache-2.0
+  # repository. Enabling the D1001 profile links GPL code into the firmware.
+  wvirgil123/esp_lcd_touch_gsl3670:
+    version: "^1.0.1"
+    rules:
+      - if: "target == esp32p4"
+      - if: "$CONFIG{MICROPIXEL_BOARD_RETERMINAL_D1001} == True"
+  micropixel/esp_io_expander_pca9535:
+    version: "1.0.1"
+    override_path: "../patched_components/esp_io_expander_pca9535"
+    rules:
+      - if: "target == esp32p4"
+      - if: "$CONFIG{MICROPIXEL_BOARD_RETERMINAL_D1001} == True"
+  espressif/esp_lcd_touch_cst9220:
+    version: "0.1.2"
+    rules:
+      - if: "target == esp32s31"
+      - if: "$CONFIG{MICROPIXEL_BOARD_CANDIS} == True"

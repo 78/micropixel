@@ -63,6 +63,13 @@ void SystemGestureRouter::UnbindTouchSink(void* context) {
     }
 }
 
+bool SystemGestureRouter::HasTouchSink(const void* context) {
+    portENTER_CRITICAL(&sink_lock_);
+    const bool bound = downstream_sink_ != nullptr && downstream_context_ == context;
+    portEXIT_CRITICAL(&sink_lock_);
+    return bound;
+}
+
 bool SystemGestureRouter::InjectTouch(const device::TouchSample& sample) { return input_.InjectTouch(sample); }
 
 void SystemGestureRouter::BindKeySink(device::KeySink sink, void* context) {

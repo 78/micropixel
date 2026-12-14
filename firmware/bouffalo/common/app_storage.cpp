@@ -36,17 +36,7 @@ bool AppStorageNamespace(std::string_view app_id, std::span<char> output) {
 esp_err_t EraseAppStorage(std::string_view app_id) {
     char name[NVS_NS_NAME_MAX_SIZE]{};
     if (!AppStorageNamespace(app_id, name)) return ESP_ERR_INVALID_ARG;
-    nvs_handle_t handle{};
-    esp_err_t status = nvs_open_from_partition("runtime_nvs", name, NVS_READONLY, &handle);
-    if (status == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
-    if (status != ESP_OK) return status;
-    nvs_close(handle);
-    status = nvs_open_from_partition("runtime_nvs", name, NVS_READWRITE, &handle);
-    if (status != ESP_OK) return status;
-    status = nvs_erase_all(handle);
-    if (status == ESP_OK) status = nvs_commit(handle);
-    nvs_close(handle);
-    return status;
+    return mpx_nvs_remove_namespace(name);
 }
 
 }  // namespace micropixel::runtime

@@ -1,0 +1,98 @@
+CONFIG_MICROPIXEL_BOARD_CANDIS=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.s31.csv"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
+
+# Octal PSRAM clock used on the Candis core board.
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# The Candis internal heap includes RTC RAM, which stalls the AOT execution workspace.
+CONFIG_MICROPIXEL_WAMR_EXEC_ENV_IN_PSRAM=y
+
+# Reduce the station active window after DTIM while keeping broadcast reception enabled.
+CONFIG_ESP_WIFI_SLP_DEFAULT_MIN_ACTIVE_TIME=8
+CONFIG_ESP_WIFI_SLP_DEFAULT_WAIT_BROADCAST_DATA_TIME=10
+
+# Keep the normal boot clock. The board enables DFS only while the screen is
+# off and the native Wi-Fi station is serving traffic in modem sleep.
+CONFIG_PM_ENABLE=y
+CONFIG_MICROPIXEL_QUIESCE_REMOTE_FOR_SLEEP=y
+# CONFIG_PM_DFS_INIT_AUTO is not set
+# Connected standby keeps GPIO0 available for the shared PMU interrupt.
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_ESP_PHY_MAC_BB_PD=y
+# Bracket automatic sleep with the board wake watchdog.
+CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
+# Keep enhanced modem sleep disabled on this board revision after standby watchdog resets.
+# CONFIG_ESP_WIFI_ENHANCED_LIGHT_SLEEP is not set
+
+# The UART0 pads carry the Dock I2C bus after startup, so there is no UART console, and
+# the USB Serial/JTAG pads only reach a header on the Dock: no secondary console either.
+# Host logs travel over the application's USB CDC console.
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+CONFIG_TINYUSB_CDC_RX_BUFSIZE=512
+# The VFS console drops whatever does not fit the TX FIFO. One telemetry line is about
+# 230 bytes and several arrive back to back, so keep room for a burst.
+CONFIG_TINYUSB_CDC_TX_BUFSIZE=4096
+CONFIG_TINYUSB_CDC_EP_BUFSIZE=512
+
+# Full-height LVGL draw buffers in PSRAM avoid slicing the App Hall into short strips.
+# LVGL can draw into the second buffer while the panel transfers the previous shadow.
+CONFIG_MICROPIXEL_LVGL_PARTIAL_BUFFER_HEIGHT=480
+CONFIG_MICROPIXEL_LVGL_PARTIAL_BUFFER_PSRAM=y
+CONFIG_MICROPIXEL_CANDIS_LVGL_DOUBLE_BUFFER=y
+# Partial RGB565 buffers are addressed as tightly packed rows.
+CONFIG_LV_DRAW_BUF_STRIDE_ALIGN=1
+CONFIG_LV_MEM_SIZE=786432
+
+# Accelerate opaque RGB888 App Hall covers and solid fills in the RGB565 draw buffer.
+CONFIG_LV_USE_PPA=y
+CONFIG_LV_USE_PPA_IMG=y
+
+# The panel takes one tearing-effect-synchronised window per frame, so two damaged
+# rectangles of one Guest frame that are sent separately land in different panel
+# frames and show a one-frame step where they meet. Let the shared damage lists
+# join rectangles whose union adds up to a quarter screen of overdraw; a union is
+# never larger than this panel's 480x480 frame.
+CONFIG_MICROPIXEL_LVGL_DIRTY_COALESCE_EXTRA_PIXELS=65536
+CONFIG_MICROPIXEL_LVGL_DIRTY_COALESCE_MAX_PIXELS=230400
+
+# Keep mbedTLS's software SHA. With hardware SHA enabled ESP-IDF drops the built-in SHA-256
+# implementation and answers through PSA only, while the QUIC transport of the Remote
+# Control calls the mbedtls_sha256_* API directly. The S31 profile builds with software
+# SHA as well.
+# CONFIG_MBEDTLS_HARDWARE_SHA is not set
+# Hardware AES allocates aligned DMA scratch buffers for QUIC packets. Audio
+# and scanout can exhaust that heap while a foreground App is running.
+# CONFIG_MBEDTLS_HARDWARE_AES is not set
+
+# ES8389 playback codec of the core board.
+CONFIG_CODEC_ES8389_SUPPORT=y
+
+# Public App Store trust anchor, identical to the S31 profile's key.
+CONFIG_MICROPIXEL_STORE_SIGNING_KID="store-v1"
+CONFIG_MICROPIXEL_STORE_PUBLIC_KEY_DER_BASE64="MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEU3KNgRmsWNq8fGTXSbwHEzQWmteYYpxe+EeP1ET+1/txQiK9oSIj63/9OS94wckI6OjHHQxYOKPsGPCfvj5ZIQ=="
+
+# Light sleep keeps the CPU domain powered. With the CPU powered down, the first wake
+# after the panel, the Dock rail and the motor rail are down did not come back: the bus
+# worker stayed blocked and the chip reset with a watchdog reason. Sleeping with the
+# clock gated only costs a few mA more and wakes in milliseconds.
+# CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP is not set
+
+# PSRAM half sleep during light sleep. The PLL has to stay powered on this board (see the
+# RETAIN_PSRAM_CLOCK switch in boards/candis/CMakeLists.txt: the MSPI relock after light
+# sleep can hang), which keeps the PSRAM clock running, so this is the only lever left on
+# the PSRAM itself: 0.5x refresh plus the chip's own half sleep mode, no relock involved.
+CONFIG_PM_SLP_SPIRAM_HALFSLEEP_ENABLED=y
+
+# Keep the pins as the drivers left them across a light sleep. IDF's default workaround
+# isolates every GPIO for the sleep, which on this board disconnects the PMU interrupt line
+# that is the wake source, and leaves the panel's QSPI and TE pins floating: the wake then
+# either never happens or comes back to a panel that will not light. The workaround guards
+# against a reset from an electrostatic pulse on an input-only pin; every input here is
+# driven or pulled by the board.
+# CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND is not set

@@ -17,6 +17,12 @@ Unless otherwise noted, project-authored source code, documentation, and assets 
 After submodule initialization, the applicable license, third-party attributions, and component-specific license
 files are present in that directory.
 
+## esp-http3
+
+MicroPixel uses the [upstream esp-http3 client](https://github.com/78/esp-http3) at version 1.6.2
+under the Apache-2.0 license. The version is pinned in the
+[firmware component manifest](firmware/espressif/main/idf_component.yml).
+
 ## ESP-IoT-Solution
 
 `firmware/espressif/components/esp-iot-solution/` is a Git submodule of the MicroPixel fork of Espressif's
@@ -24,7 +30,7 @@ esp-iot-solution; the build only uses its `esp_lvgl_adapter` component through `
 
 - fork: <https://github.com/78/esp-iot-solution>;
 - branch: `codex/lvgl-monotonic-tick`;
-- pinned commit: `bdff5cab67300f7fe705ed47af2c4c0ace840a2c`;
+- pinned commit: `4765b3d52ded56f40cdeb058377c9b012287046d`;
 - upstream: <https://github.com/espressif/esp-iot-solution>;
 - copyright: Espressif Systems (Shanghai) CO LTD;
 - license: Apache-2.0.
@@ -153,6 +159,30 @@ Espressif's `esp_lcd_touch_st7123` 1.0.2 (esp-iot-solution) that reports a track
 report count and pulls up the open-drain INT line. The fork keeps the upstream Apache-2.0 license, copyright
 Espressif Systems (Shanghai) CO LTD, and its `README.md` records each change.
 
+## Seeed reTerminal D1001 board support
+
+The D1001 profile uses Seeed's BSP repository as a hardware reference only; it is
+not a build dependency or a submodule. Seeed's repository targets ESP-IDF
+v5.4.x/5.5, while MicroPixel targets ESP-IDF 6.1, so all code in
+`firmware/espressif/main/platform/boards/reterminal-d1001/` and the patched
+components was written or adapted for the 6.1 APIs.
+
+- reference: <https://github.com/Seeed-Studio/reTerminal-D1001>; copyright Seeed Technology Co., Ltd;
+  license Apache-2.0.
+- `display/jd9365_init_data.c` copies the vendor 8-inch panel initialization table from
+  `components/esp_lcd_jd9365_8` (copyright Seeed Technology Co., Ltd and Espressif Systems
+  (Shanghai) CO LTD, Apache-2.0). The driver code is Espressif's
+  `espressif/esp_lcd_jd9365` component from the ESP Component Registry.
+- `firmware/espressif/patched_components/esp_io_expander_pca9535/` is a copy of
+  `wngfra/esp_io_expander_pca9535` 1.0.1 (copyright wngfra, Apache-2.0); its `README.md`
+  records the MicroPixel changes.
+- The D1001 profile depends on the external `wvirgil123/esp_lcd_touch_gsl3670` component. That
+  component is **GPL-2.0-or-later**: it contains Silead's `gsl_point_id.c` and configuration
+  tables, plus the controller firmware image Seeed Studio supplies under Apache-2.0. The
+  component is not vendored in this repository. Enabling
+  `CONFIG_MICROPIXEL_D1001_ENABLE_GSL3670` links it into the D1001 firmware, which then becomes
+  a combined GPL work; the MicroPixel source tree itself remains Apache-2.0.
+
 ## ESP-IDF managed components
 
 ESP-IDF, LVGL, and components resolved from the Espressif Component Registry are build dependencies and are not
@@ -174,7 +204,7 @@ artifact and implements only the Web Serial upload and protocol integration arou
 ## Bosch SensorAPI
 
 `firmware/espressif/components/bosch_sensorapi/` contains the minimal unmodified C sources and headers used for
-ESP-Mosaico's BMI270 inertial sensor and two BMM150 magnetometers:
+ESP-Mosaico's BMI270 inertial sensor and two BMM150 magnetometers, and for the BMI270 on the Candis Dock:
 
 - BMI270 SensorAPI: <https://github.com/boschsensortec/BMI270_SensorAPI>, pinned commit
   `41129fcfe39c583ee5462d79195741945d51c1fe`;
@@ -188,11 +218,26 @@ ESP-IDF transport callbacks and board-level scheduling wrappers.
 
 ### esp_codec_dev
 
-ESP-Mosaico, KSDIY P4C5 and ESP32-S3 ES8311/AW88298 initialization use `espressif/esp_codec_dev` 1.6.2 from the ESP Component Registry:
+ESP-Mosaico, KSDIY P4C5, ESP32-S3 ES8311/AW88298 and Candis ES8389 initialization use `espressif/esp_codec_dev`
+1.6.2 from the ESP Component Registry:
 
 - upstream: <https://components.espressif.com/components/espressif/esp_codec_dev>, Apache-2.0;
-- scope: ES8311 codec configuration and the ESP-IDF I2S data interface; MicroPixel supplies the shared-I2C-executor
-  control interface and keeps Host master-volume attenuation in its fixed-capacity audio backend.
+- scope: ES8311 and ES8389 codec configuration and the ESP-IDF I2S data interface; MicroPixel supplies the
+  shared-I2C-executor control interface and keeps Host master-volume attenuation in its fixed-capacity audio backend.
+
+The declared version constraint is recorded in `firmware/espressif/main/idf_component.yml`, and the downloaded
+component retains its complete license file.
+
+### esp_lcd_touch_cst9220
+
+The CST9220 touch controller of Candis is driven with `espressif/esp_lcd_touch_cst9220`
+0.1.2 from the ESP Component Registry:
+
+- upstream: <https://components.espressif.com/components/espressif/esp_lcd_touch_cst9220>, Apache-2.0;
+- source: the `esp_lcd_touch_cst9220` component of Espressif's esp-iot-solution;
+- scope: controller identification and the I2C transport of the touch reports. MicroPixel decodes the raw report
+  frames itself and keeps the edge-interrupt handling and the dropped-report recovery of the Candis touch controller
+  in its own board code (`platform/boards/candis/touch_input.cpp`).
 
 The declared version constraint is recorded in `firmware/espressif/main/idf_component.yml`, and the downloaded
 component retains its complete license file.
@@ -252,8 +297,8 @@ expose the component API to Guest applications.
 
 ### esp_tinyusb and TinyUSB
 
-ESP-Mosaico Type-C CDC uses `espressif/esp_tinyusb` 2.2.1 and its `espressif/tinyusb` dependency from the ESP
-Component Registry:
+The ESP-Mosaico Type-C CDC and the Candis USB console use `espressif/esp_tinyusb` 2.2.1 and its `espressif/tinyusb`
+dependency from the ESP Component Registry:
 
 - Espressif integration: <https://github.com/espressif/esp-usb/tree/master/device/esp_tinyusb>, Apache-2.0;
 - TinyUSB upstream: <https://github.com/hathach/tinyusb>, MIT.
@@ -345,3 +390,11 @@ The build tools download these inputs outside the tracked source tree.
 
 `firmware/bouffalo/dependencies.json` pins the existing WAMR fork revision for a
 separate source checkout; the WAMR license and notices above also apply there.
+
+## Wio Tracker L2 display
+
+The NV3031B QSPI driver comes from [Tactility at `63991bda`](https://github.com/TactilityProject/Tactility/tree/63991bdabfee7f7905191df163dd7c3335f458b6/Drivers/nv3031b-module).
+The panel driver and public header derive from Espressif's SH8601 driver and use the
+[Apache 2.0 license](firmware/espressif/patched_components/esp_lcd_nv3031b/LICENSE-Apache-2.0.md).
+The LovyanGFX initialization table uses the
+[BSD 2-Clause license](firmware/espressif/patched_components/esp_lcd_nv3031b/LICENSE-BSD-2-Clause.md).
