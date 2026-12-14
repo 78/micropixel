@@ -15,7 +15,9 @@ class SceneTransaction(unittest.TestCase):
             binary = Path(tmp) / "guest-scene-test"
             subprocess.run(
                 ["g++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                 "-DTEST_BOUFFALO_SCENE_REFERENCES",
                  "-I" + str(host), "-I" + str(repo / "guest"),
+                 "-I" + str(repo / "firmware/bouffalo/common"),
                  str(repo / "tools/tests/test_guest_scene.cpp"),
                  str(host / "platform/graphics/guest_scene.cpp"),
                  str(host / "device/text.cpp"), "-o", str(binary)],
