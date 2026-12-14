@@ -357,6 +357,17 @@ esp_err_t AudioEngine::Initialize(AudioOutputPeripheral& sink, uint32_t sample_r
     return ESP_OK;
 }
 
+bool AudioEngine::WaitUntilReady(uint32_t timeout_ms) const {
+    const TickType_t started = xTaskGetTickCount();
+    const TickType_t timeout = pdMS_TO_TICKS(timeout_ms);
+    for (;;) {
+        const auto state = State().engine_state.load(std::memory_order_acquire);
+        if (state != EngineState::kInitializing) return state == EngineState::kReady;
+        if (static_cast<TickType_t>(xTaskGetTickCount() - started) >= timeout) return false;
+        vTaskDelay(1);
+    }
+}
+
 void AudioEngine::SetMasterVolumePercent(uint8_t percent) {
     const uint16_t perceptual_output = VolumeOutputPerTenThousand(percent);
     State().master_volume_per_ten_thousand.store(perceptual_output, std::memory_order_relaxed);

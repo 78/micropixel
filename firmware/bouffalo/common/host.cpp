@@ -1026,8 +1026,10 @@ extern "C" void micropixel_host_start(void*) {
     (void)AttachSdApps(MPX_SD_AUTO_CREATE);
     bool touch = input.Initialize();
     if (!touch) mpx_console_line("[micropixel] GT911 unavailable; serial input injection remains available");
-    bool sound = audio_output.Initialize() == ESP_OK;
-    if (sound) sound = audio.Initialize(audio_output, 48000) == ESP_OK;
+    constexpr uint32_t kAudioStartupTimeoutMs = 2000;
+    const bool sound = audio.Initialize(audio_output, audio_output.SampleRate()) == ESP_OK &&
+                       audio.WaitUntilReady(kAudioStartupTimeoutMs);
+    if (!sound) mpx_console_line("[micropixel] audio unavailable");
     (void)registry.InitializeStorage();
     (void)registry.RegisterDisplay();
     if (touch) (void)registry.RegisterTouch();

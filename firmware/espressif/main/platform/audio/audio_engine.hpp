@@ -18,6 +18,8 @@ class AudioEngine : public device::Audio {
    public:
     [[nodiscard]] esp_err_t Initialize(AudioOutputPeripheral& output, uint32_t sample_rate,
                                        AudioPowerController* power_controller = nullptr);
+    // Wait for the worker's startup result before advertising a persistent sink.
+    [[nodiscard]] bool WaitUntilReady(uint32_t timeout_ms) const;
     virtual void SetMasterVolumePercent(uint8_t percent);
     // Board-owned switches may mute the Host mix independently of the saved
     // master-volume setting. ISR-safe: only stores a flag in internal RAM;
