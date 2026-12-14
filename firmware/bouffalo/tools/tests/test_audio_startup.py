@@ -16,7 +16,7 @@ class AudioStartup(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "audio-startup-test"
             subprocess.run(
-                ["g++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-pthread", "-DxPortGetCoreID()=0",
+                ["g++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-pthread", "-DDRAM_ATTR=", "-DxPortGetCoreID()=0",
                  "-I" + str(repo / "tools/tests/firmware_stubs"), "-I" + str(host), "-I" + str(repo / "guest"),
                  str(test / "audio_startup_test.cpp"), str(audio / "audio_engine.cpp"),
                  str(audio / "audio_mixer.cpp"), "-o", str(binary)],
