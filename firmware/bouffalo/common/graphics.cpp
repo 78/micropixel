@@ -92,13 +92,6 @@ int32_t Graphics::GetInfo(micropixel_graphics_info_t& i) {
     i.max_full_frame_fps = 60;
     return ready_ ? ok : MICROPIXEL_STATUS_INTERNAL;
 }
-void Graphics::ReleaseReferences() {
-    for (size_t i = 0; i < texture_count_; ++i)
-        if (retained_.release) retained_.release(retained_.context, textures_[i]);
-    for (size_t i = 0; i < font_count_; ++i) fonts_.ReleaseSceneFont(font_handles_[i]);
-    texture_count_ = font_count_ = 0;
-    retained_ = {};
-}
 int32_t Graphics::Submit(const uint8_t* bytes, uint32_t n, const d::TextureAccess& t) {
     std::lock_guard lock(mutex_);
     if (direct_.buffer_count) return MICROPIXEL_STATUS_STALE_STATE;
@@ -125,52 +118,15 @@ int32_t Graphics::Submit(const uint8_t* bytes, uint32_t n, const d::TextureAcces
         &submission);
 }
 int32_t Graphics::PresentCandidate(const g::GuestScene& candidate, const d::TextureAccess& t) {
-    micropixel_texture_handle_t next[32]{};
-    micropixel_font_handle_t nf[12]{};
-    size_t nt = 0, nfc = 0;
-    for (uint16_t j = 0; j < candidate.NodeCount(); ++j) {
-        const auto& node = candidate.Nodes()[j];
-        if (node.kind == g::GuestSceneNodeKind::kTexture ||
-            (node.kind == g::GuestSceneNodeKind::kSpriteBatch && node.texture_handle)) {
-            bool exists = false;
-            for (size_t k = 0; k < nt; ++k) exists |= next[k] == node.texture_handle;
-            if (!exists) {
-                if (nt == 32) return oom;
-                next[nt++] = node.texture_handle;
-            }
-        } else if (node.kind == g::GuestSceneNodeKind::kText) {
-            bool exists = false;
-            for (size_t k = 0; k < nfc; ++k) exists |= nf[k] == node.font_handle;
-            if (!exists) {
-                if (nfc == 12) return oom;
-                nf[nfc++] = node.font_handle;
-            }
+    return references_.Replace(candidate, t, fonts_, [&] {
+        auto dest = Acquire();
+        auto composed = compositor_->PresentScene(candidate, dest, t.resolve, t.context);
+        if (composed.status != g::AppSurfaceStatus::kOk || (!suspended_ && !Present(dest))) {
+            compositor_->Reset();
+            return MICROPIXEL_STATUS_INTERNAL;
         }
-    }
-    size_t rt = 0, rf = 0;
-    while (rf < nfc && fonts_.RetainSceneFont(nf[rf])) ++rf;
-    if (rf == nfc)
-        while (rt < nt && t.retain && t.release && t.retain(t.context, next[rt])) ++rt;
-    if (rf != nfc || rt != nt) {
-        for (size_t j = 0; j < rf; ++j) fonts_.ReleaseSceneFont(nf[j]);
-        for (size_t j = 0; j < rt; ++j) t.release(t.context, next[j]);
-        return oom;
-    }
-    auto dest = Acquire();
-    auto composed = compositor_->PresentScene(candidate, dest, t.resolve, t.context);
-    if (composed.status != g::AppSurfaceStatus::kOk || (!suspended_ && !Present(dest))) {
-        for (size_t j = 0; j < rf; ++j) fonts_.ReleaseSceneFont(nf[j]);
-        for (size_t j = 0; j < rt; ++j) t.release(t.context, next[j]);
-        compositor_->Reset();
-        return MICROPIXEL_STATUS_INTERNAL;
-    }
-    ReleaseReferences();
-    retained_ = t;
-    texture_count_ = nt;
-    font_count_ = nfc;
-    memcpy(textures_, next, nt * sizeof(*next));
-    memcpy(font_handles_, nf, nfc * sizeof(*nf));
-    return ok;
+        return MICROPIXEL_STATUS_OK;
+    });
 }
 int32_t Graphics::LoadFont(const d::FontResourceView& v, micropixel_font_info_t& i) {
     std::lock_guard l(mutex_);
@@ -230,7 +186,7 @@ void Graphics::ReleaseGuestResources() {
     direct_ = {};
     sink_ = {};
     suspended_ = false;
-    ReleaseReferences();
+    references_.Release(fonts_);
     compositor_.reset();
     scene_.reset();
     storage_.Reset();

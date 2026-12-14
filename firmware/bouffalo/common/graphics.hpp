@@ -7,6 +7,7 @@
 #include "micropixel_mutex.hpp"
 #include "platform/graphics/scene_storage.hpp"
 #include "platform/lvgl/fonts/bitmap_font_rasterizer.hpp"
+#include "scene_references.hpp"
 namespace mpx_port {
 struct DesktopItem;
 namespace d = micropixel::device;
@@ -19,11 +20,7 @@ class Graphics final : public d::Graphics {
     g::SoftwarePixelCompositor pixels_;
     micropixel::platform::lvgl::FontRegistry fonts_;
     micropixel::platform::lvgl::BitmapFontRasterizer text_{fonts_};
-    d::TextureAccess retained_{};
-    micropixel_texture_handle_t textures_[32]{};
-    size_t texture_count_{};
-    micropixel_font_handle_t font_handles_[12]{};
-    size_t font_count_{};
+    SceneReferences references_;
     QueueHandle_t releases_{};
     TaskHandle_t release_task_{};
     d::DirectSurfaceReleaseSink sink_{};
@@ -32,7 +29,6 @@ class Graphics final : public d::Graphics {
     void (*overlay_)(g::PixelSurface){};
     bool Present(g::PixelSurface surface);
     int32_t PresentCandidate(const g::GuestScene& candidate, const d::TextureAccess& textures);
-    void ReleaseReferences();
     void Drain();
     static void ReleaseWorker(void*);
 
