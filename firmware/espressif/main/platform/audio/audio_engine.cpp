@@ -137,7 +137,7 @@ bool HasOutputDemand() { return ShouldRunAudioOutput(AppKeepsOutputActive(), Has
 AudioChunkState FillAudioChunk(AudioTaskBuffers& buffers) {
     std::memset(buffers.output_frames, 0, sizeof(buffers.output_frames));
     if (xSemaphoreTake(State().voices_mutex, portMAX_DELAY) != pdTRUE) {
-        return {};
+        return AudioChunkState{};
     }
     AudioChunkState chunk{};
     if (!State().suspended.load(std::memory_order_acquire)) {

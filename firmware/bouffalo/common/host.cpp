@@ -31,6 +31,7 @@ extern "C" {
 #include "runtime/guest_log_sink.hpp"
 #include "work/background_executor.hpp"
 extern "C" {
+#include "bflb_mtd.h"
 #include "bflb_mtimer.h"
 #include "bflb_sec_trng.h"
 #include "mbedtls/base64.h"
