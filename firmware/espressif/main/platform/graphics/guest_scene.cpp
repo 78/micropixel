@@ -217,7 +217,21 @@ void GuestScene::CompactText() {
 
 int32_t GuestScene::Apply(const uint8_t* bytes, uint32_t length, int32_t logical_width, int32_t logical_height,
                           device::BitmapResolver bitmap_resolver, void* bitmap_context,
-                          device::FontValidator font_validator, void* font_context) {
+                          device::FontValidator font_validator, void* font_context, AcceptScene accept,
+                          void* accept_context) {
+    // The candidate uses the scratch arrays and appends text after the existing
+    // arena contents. Only the active pointers and metadata need to be restored.
+    const GuestScene accepted(*this);
+    int32_t result = ApplyCandidate(bytes, length, logical_width, logical_height, bitmap_resolver, bitmap_context,
+                                    font_validator, font_context);
+    if (result == MICROPIXEL_STATUS_OK && accept) result = accept(accept_context, *this);
+    if (result != MICROPIXEL_STATUS_OK) *this = accepted;
+    return result;
+}
+
+int32_t GuestScene::ApplyCandidate(const uint8_t* bytes, uint32_t length, int32_t logical_width, int32_t logical_height,
+                                   device::BitmapResolver bitmap_resolver, void* bitmap_context,
+                                   device::FontValidator font_validator, void* font_context) {
     micropixel_graphics_scene_header_t header{};
     if (length > micropixel::device::graphics_limits::kMaxSceneBytes || capacity_ == 0U || instance_capacity_ == 0U ||
         current_ == nullptr || scratch_ == nullptr || current_instances_ == nullptr || scratch_instances_ == nullptr ||
