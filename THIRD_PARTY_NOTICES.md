@@ -403,3 +403,6 @@ The panel driver and public header derive from Espressif's SH8601 driver and use
 [Apache 2.0 license](firmware/espressif/patched_components/esp_lcd_nv3031b/LICENSE-Apache-2.0.md).
 The LovyanGFX initialization table uses the
 [BSD 2-Clause license](firmware/espressif/patched_components/esp_lcd_nv3031b/LICENSE-BSD-2-Clause.md).
+
+The Bouffalo audio adapter uses the public SDK's wave player and codec APIs.
+Their source and notices remain with the SDK.
