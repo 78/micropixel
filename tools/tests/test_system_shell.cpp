@@ -399,6 +399,22 @@ void PowerButtonNotificationsAreCoalescedAndSurviveScreenChanges() {
     Check(!shell.PollAction(0U).has_value(), "a consumed power queue token should be discarded as stale");
 }
 
+void LongPressUnwindsModalPagesUntilConsumed() {
+    FakeSystemUi ui;
+    SystemShell shell(ui);
+#if CONFIG_MICROPIXEL_POWER_KEY_MENU
+    Check(shell.NotifyPowerLongPress(123U), "a held key should request the power menu");
+    Check(shell.PowerTransitionRequested(), "a modal page should yield to a pending power menu");
+    const auto action = shell.PollAction(0U);
+    Check(action && action->type == SystemUiActionType::kPowerLongPress, "a long press should wake the action loop");
+    Check(shell.ConsumePowerLongPress() && !shell.PowerTransitionRequested(), "consuming the menu should clear it");
+#else
+    Check(!shell.NotifyPowerLongPress(123U), "a board without a power menu should reject a hold");
+    Check(!shell.PowerTransitionRequested() && !shell.ConsumePowerLongPress() && !shell.PollAction(0U),
+          "a disabled hold must leave the action queue and power state alone");
+#endif
+}
+
 void PowerOffNotificationsAreExclusiveAndReachTheShutdownScreen() {
     FakeSystemUi ui;
     SystemShell shell(ui);
@@ -601,10 +617,11 @@ int main() {
     TimeStateNotificationsAreCoalescedAndSurviveScreenChanges();
     RemoteCommandsWakePollingWithoutBecomingUiActions();
     PowerButtonNotificationsAreCoalescedAndSurviveScreenChanges();
+    LongPressUnwindsModalPagesUntilConsumed();
     PowerOffNotificationsAreExclusiveAndReachTheShutdownScreen();
     ConcurrentPowerNotificationsHaveExactlyOneWinner();
     WifiActionsReachTheShell();
     DetailScreenActionsReachTheShell();
-    std::cout << "system_shell tests passed: 17 cases\n";
+    std::cout << "system_shell tests passed\n";
     return 0;
 }

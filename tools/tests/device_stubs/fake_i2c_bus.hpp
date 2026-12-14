@@ -39,6 +39,10 @@ struct FakeI2cDevice final {
     int probe_failures{};
     int write_failures{};
     int read_failures{};
+    // One read failure once this many reads have succeeded; 0 for none.
+    // read_failures fails from the first read on, so it cannot stand for a
+    // read that fails after a good one.
+    int fail_after_reads{};
     int probe_count{};
     int read_count{};
     std::vector<FakeI2cWrite> writes{};

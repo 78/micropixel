@@ -1,6 +1,9 @@
 #include "host/controller/host_power_coordinator.hpp"
 
+#include <cstdlib>
+
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "host/controller/host_power_state.hpp"
@@ -14,6 +17,18 @@ constexpr char kTag[] = "micropixel_power";
 constexpr uint32_t kBrightnessFadeSteps = 12U;
 constexpr TickType_t kBrightnessFadeStepDelay = pdMS_TO_TICKS(15U);
 constexpr TickType_t kShutdownRemoteStopTimeout = pdMS_TO_TICKS(500U);
+
+const char* ShutdownEndText(ShutdownEnd end) {
+    switch (end) {
+        case ShutdownEnd::kTransportMode:
+            return "transport mode";
+        case ShutdownEnd::kRestart:
+            return "restart";
+        case ShutdownEnd::kPowerOff:
+            break;
+    }
+    return "power-off";
+}
 
 }  // namespace
 
@@ -47,6 +62,37 @@ void FadeBrightness(host_ui::SystemShell& shell, uint8_t from, uint8_t to) {
     }
 }
 
+namespace {
+
+// Both shutdown entries end here, with the state machine already in its shutdown state.
+void FinishBasicShutdown(host_ui::SystemShell& shell, device::Power& power,
+                         remote_control::RemoteControlAgent& remote_control, ShutdownEnd end) {
+    power.PrepareForShutdown();
+    ESP_LOGI(kTag, "%s sequence started without a running App", ShutdownEndText(end));
+    const auto show_result = shell.ShowShutdown();
+    if (!show_result) {
+        ESP_LOGE(kTag, "could not show shutdown screen: error=%u", static_cast<unsigned>(show_result.error()));
+    }
+    shell.ApplyVolume(0U);
+    remote_control.Stop(kShutdownRemoteStopTimeout);
+    switch (end) {
+        case ShutdownEnd::kTransportMode:
+            power.EnterTransportMode();
+            [[fallthrough]];
+        case ShutdownEnd::kRestart:
+            ESP_LOGI(kTag, "restarting");
+            esp_restart();
+            [[fallthrough]];
+        case ShutdownEnd::kPowerOff:
+            break;
+    }
+    power.PowerOff();
+    // Not reached.
+    std::abort();
+}
+
+}  // namespace
+
 void RunBasicShutdown(host_ui::SystemShell& shell, device::Power& power, HostPowerStateMachine& power_state,
                       remote_control::RemoteControlAgent& remote_control) {
     if (!shell.PowerOffRequested() || !power_state.BeginShutdown()) {
@@ -56,19 +102,21 @@ void RunBasicShutdown(host_ui::SystemShell& shell, device::Power& power, HostPow
         power_state.RecoverAwake();
         return;
     }
+    FinishBasicShutdown(shell, power, remote_control, ShutdownEnd::kPowerOff);
+}
 
-    ESP_LOGI(kTag, "power-off sequence started without a running App");
-    const auto show_result = shell.ShowShutdown();
-    if (!show_result) {
-        ESP_LOGE(kTag, "could not show shutdown screen: error=%u", static_cast<unsigned>(show_result.error()));
+void RunBasicShutdownFor(host_ui::SystemShell& shell, device::Power& power, HostPowerStateMachine& power_state,
+                         remote_control::RemoteControlAgent& remote_control, ShutdownEnd end) {
+    // The power menu chooses with the board awake and no request pending.
+    if (!power_state.BeginShutdown()) {
+        return;
     }
-    shell.ApplyVolume(0U);
-    remote_control.Stop(kShutdownRemoteStopTimeout);
-    power.PowerOff();
+    FinishBasicShutdown(shell, power, remote_control, end);
 }
 
 void RunBasicPowerCycle(host_ui::SystemShell& shell, const host_ui::StatusLayerModel& status_model,
-                        device::Power& power, HostPowerStateMachine& power_state) {
+                        device::Power& power, HostPowerStateMachine& power_state,
+                        remote_control::RemoteControlAgent* remote_control) {
     if (!shell.PowerButtonPressed() || !power_state.BeginSleep()) {
         return;
     }
@@ -83,7 +131,7 @@ void RunBasicPowerCycle(host_ui::SystemShell& shell, const host_ui::StatusLayerM
         shell.NotifyPowerCycleCompleted();
         return;
     }
-    const auto sleep_result = power.EnterLowPower();
+    const auto sleep_result = remote_control ? remote_control->EnterLowPower(power) : power.EnterLowPower();
     if (!power_state.BeginWake()) {
         power_state.RecoverAwake();
     }
