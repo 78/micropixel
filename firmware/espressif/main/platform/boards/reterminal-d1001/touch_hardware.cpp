@@ -21,11 +21,10 @@ esp_err_t SetTouchReset(void* context, bool asserted) {
 
 }  // namespace
 
-esp_err_t InitializeTouchHardware(D1001State& state, BoardHardware& hardware) {
-    if (state.touch_i2c_bus != nullptr || state.touch != nullptr) {
-        return ESP_ERR_INVALID_STATE;
+esp_err_t EnsureTouchI2cBus(D1001State& state) {
+    if (state.touch_i2c_bus != nullptr) {
+        return ESP_OK;
     }
-
     i2c_master_bus_config_t bus_config{};
     bus_config.i2c_port = board::kTouchI2cPort;
     bus_config.sda_io_num = board::kTouchI2cSda;
@@ -33,7 +32,15 @@ esp_err_t InitializeTouchHardware(D1001State& state, BoardHardware& hardware) {
     bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
     bus_config.glitch_ignore_cnt = 7U;
     bus_config.flags.enable_internal_pullup = true;
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_config, &state.touch_i2c_bus), kTag, "create touch I2C bus failed");
+    return i2c_new_master_bus(&bus_config, &state.touch_i2c_bus);
+}
+
+esp_err_t InitializeTouchHardware(D1001State& state, BoardHardware& hardware) {
+    if (state.touch != nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    ESP_RETURN_ON_ERROR(EnsureTouchI2cBus(state), kTag, "create touch I2C bus failed");
 
     // Build the panel IO config field by field: the C macro leaves several fields
     // implicit, which triggers -Werror=missing-field-initializers in C++.

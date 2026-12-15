@@ -8,6 +8,7 @@
 #include "device/contracts/battery.hpp"
 #include "device/contracts/block_storage.hpp"
 #include "device/contracts/board_info.hpp"
+#include "device/contracts/camera.hpp"
 #include "device/contracts/cellular.hpp"
 #include "device/contracts/graphics.hpp"
 #include "device/contracts/input.hpp"
@@ -38,6 +39,7 @@ struct PlatformServices final {
     device::Input* input{};
     device::Audio* audio{};
     device::Battery* battery{};
+    device::Camera* camera{};
     device::Random* random{};
     device::Wifi* wifi{};
     device::Cellular* cellular{};
@@ -75,6 +77,7 @@ class BoardRegistration final {
     void SetAudioOutput(audio::AudioOutputPeripheral& output, uint32_t sample_rate,
                         audio::AudioPowerController* power_controller = nullptr);
     void SetBattery(device::Battery& battery) { battery_ = &battery; }
+    void SetCamera(device::Camera& camera, const char* name = "Built-in camera");
     void SetWifi(device::Wifi& wifi) { wifi_ = &wifi; }
     void SetCellular(device::Cellular& cellular) { cellular_ = &cellular; }
     void SetPower(device::Power& power) { power_ = &power; }
@@ -109,6 +112,8 @@ class BoardRegistration final {
     audio::AudioPowerController* audio_power_controller_{};
     uint32_t audio_sample_rate_{};
     device::Battery* battery_{};
+    device::Camera* camera_{};
+    char camera_name_[MICROPIXEL_DEVICE_NAME_MAX_BYTES + 1U]{};
     device::Wifi* wifi_{};
     device::Cellular* cellular_{};
     device::Power* power_{};

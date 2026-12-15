@@ -109,7 +109,10 @@ Apache-2.0 raw-report driver and intentionally excludes Silead's GPL
 `gsl_point_id.c` and firmware blob. ES8311 audio output is implemented on
 I2S0 with the amplifier on PCA9535 P1.3, and the LSM6DS3TR-C IMU on I2C1 is
 registered through `PolledInertialSensorPeripheral` with `D1001InertialAxis`
-mapping chip axes to `{+y, +x, -z}` for the 800×1280 portrait panel. SD, battery
+mapping chip axes to `{+y, +x, -z}` for the 800×1280 portrait panel. The SC2356
+MIPI-CSI camera shares I2C0 (0x36) with GSL3670 touch via the touch I2C executor,
+powers up through PCA9535 (P0.1/P0.3/P1.1), and registers `D1001CameraController`
+(1-lane CSI + ISP RAW8->RGB565 + PPA SRM + HW JPEG) when detected. SD, battery
 and RTC are not in this profile yet.
 
 ## Candis

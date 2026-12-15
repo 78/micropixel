@@ -17,8 +17,9 @@ header.
 | Backlight | LEDC PWM GPIO14; enable PCA9535 P0.7 |
 | Panel reset | PCA9535 P0.2 |
 | Touch | GSL3670, I2C0 SCL 38 / SDA 37, address 0x40, INT GPIO16, reset PCA9535 P1.4 |
+| Camera | SC2356, 1-lane MIPI-CSI RAW8 1280x720 @ 30 fps (BGGR), I2C0 address 0x36 (shared with touch), power/PWDN/reset PCA9535 P0.1 / P0.3 / P1.1 |
 | System I2C | I2C1 SCL 21 / SDA 20: PCA9535 0x20, ES8311 0x18, PCF8563 0x51, LSM6DS3TR-C 0x6a |
-| PCA9535 rails | P0.0 LCD power, P0.2 LCD reset, P0.6 battery read, P0.7 backlight; P1.0 3V3 hold, P1.2 charge, P1.3 PA, P1.4 touch reset |
+| PCA9535 rails | P0.0 LCD power, P0.1 camera enable, P0.2 LCD reset, P0.3 camera PWDN, P0.6 battery read, P0.7 backlight; P1.0 3V3 hold, P1.1 camera reset, P1.2 charge, P1.3 PA, P1.4 touch reset |
 | Audio | ES8311 I2S0 MCLK 33 / BCLK 32 / LRCLK 31 / SDOUT 30; PA PCA9535 P1.3 |
 | Wi-Fi C6 | SDIO CMD 6, CLK 11, D0 7, D1 8, D2 9, D3 10, CHIP_PU 13; UART TX 48 / RX 47, BOOT 12 |
 | SD card | SDMMC slot 0, CLK 43 / CMD 44 / D0 39 / D1 40 / D2 41 / D3 42; detect 45, power 46, LDO 4 |
@@ -140,6 +141,13 @@ The LSM6DS3TR-C 6-axis IMU is initialized on I2C1 (0x6a) through the shared
 system I2C executor and registers built-in accelerometer and gyroscope channels
 when detected, with `D1001InertialAxis` mapping chip axes to `{+y, +x, -z}` for
 the 800x1280 portrait panel.
+The SC2356 MIPI-CSI camera is powered and reset through PCA9535 (`P0.1` enable,
+`P0.3` power-down release, `P1.1` reset) and probed at `0x36` on shared I2C0
+through the touch I2C executor. When detected, `D1001CameraController` registers
+a `MICROPIXEL_DEVICE_KIND_CAMERA` device and lazily allocates its 1-lane
+MIPI-CSI + ESP32-P4 ISP (RAW8 -> RGB565 with demosaic, CCM/AWB and gamma) + PPA
+SRM + hardware JPEG pipeline, exposed through `device::Camera` and
+`DeviceServices::camera()`.
 SD card, battery and RTC are follow-up milestones; the profile registers no
 battery/storage peripheral and `Platform::Publish()` fills them with
 unavailable implementations.
