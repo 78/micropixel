@@ -17,12 +17,14 @@ inline constexpr int32_t kDisplayHeight = 1280;
 // measuring the module, never by guessing.
 inline constexpr uint32_t kDisplayRefreshRateHz = 51U;
 
-// System I2C (I2C1): PCA9535 expander (0x20), ES8311 codec (0x18), PCF8563 RTC
-// (0x51) and the LSM6DS3TR-C 6-axis IMU (0x6a).
+// System I2C (I2C1): PCA9535 expander (0x20), ES8311 codec (0x18), ES7210 mic
+// ADC (0x40), PCF8563 RTC (0x51), BQ27220 fuel gauge (0x55 on production
+// units) and the LSM6DS3TR-C 6-axis IMU (0x6a).
 inline constexpr i2c_port_num_t kSystemI2cPort = I2C_NUM_1;
 inline constexpr gpio_num_t kSystemI2cScl = GPIO_NUM_21;
 inline constexpr gpio_num_t kSystemI2cSda = GPIO_NUM_20;
 inline constexpr uint32_t kSystemI2cFrequencyHz = 400'000;
+inline constexpr uint8_t kFuelGaugeAddress = 0x55U;
 
 // Touch I2C (I2C0): the GSL3670 shares this bus with the camera and light
 // sensor, so it stays separate from the system bus.
@@ -100,8 +102,14 @@ inline constexpr gpio_num_t kSdCardPowerEnable = GPIO_NUM_46;
 inline constexpr gpio_num_t kPowerKey = GPIO_NUM_3;
 inline constexpr uint32_t kPowerOffLongPressMs = 1000U;
 
-// Battery monitor: ADC on GPIO18 and the charger status input on GPIO15.
+// Battery monitor: TI BQ27220 fuel gauge on I2C1 (0x55) with ADC1_CH2 on
+// GPIO18 (1:1 divider) fallback, USB VBUS detect on ADC1_CH1 / GPIO17 (1:1
+// divider), active-low charger status on GPIO15 and VSYS power-good on GPIO4.
 inline constexpr gpio_num_t kBatterySense = GPIO_NUM_18;
+inline constexpr int kBatteryAdcChannel = 2;  // ADC_CHANNEL_2
+inline constexpr gpio_num_t kUsbInsertSense = GPIO_NUM_17;
+inline constexpr int kUsbInsertAdcChannel = 1;  // ADC_CHANNEL_1
 inline constexpr gpio_num_t kChargerStatus = GPIO_NUM_15;
+inline constexpr gpio_num_t kVsysPowerGood = GPIO_NUM_4;
 
 }  // namespace micropixel::platform::reterminal_d1001::board

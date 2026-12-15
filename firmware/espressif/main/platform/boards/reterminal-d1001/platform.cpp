@@ -8,6 +8,7 @@
 #include "platform/adapters/graphics_adapter.hpp"
 #include "platform/audio/es8311_i2s_audio_sink.hpp"
 #include "platform/boards/reterminal-d1001/audio_config.hpp"
+#include "platform/boards/reterminal-d1001/battery_peripheral.hpp"
 #include "platform/boards/reterminal-d1001/board_config.hpp"
 #include "platform/boards/reterminal-d1001/board_hardware.hpp"
 #include "platform/boards/reterminal-d1001/d1001_state.hpp"
@@ -127,6 +128,14 @@ class ReTerminalD1001Board final : public Board {
             ESP_LOGW(kTag, "power key unavailable: %s", esp_err_to_name(key_status));
         }
 
+        // Battery monitoring (BQ27220 fuel gauge on I2C1 0x55 with ADC1_CH2
+        // fallback) is optional: failure leaves the Battery service unavailable
+        // without blocking the rest of the board.
+        const esp_err_t battery_status = battery_.Initialize(hardware_.I2cBus(), state_.system_i2c_executor);
+        if (battery_status != ESP_OK) {
+            ESP_LOGW(kTag, "battery monitor unavailable: %s", esp_err_to_name(battery_status));
+        }
+
         // USB development screenshots take the same path as Remote Control.
         // It also starts the MPX1 local-control transport. Capture, App
         // installation and synthetic touch injection must stay available even
@@ -163,6 +172,9 @@ class ReTerminalD1001Board final : public Board {
         }
         registration.SetSystemUi(system_ui_);
         registration.SetPower(power_);
+        if (battery_status == ESP_OK) {
+            registration.SetBattery(battery_);
+        }
         registration.SetLocalControl(state_.local_control);
         if (audio_status == ESP_OK) {
             registration.SetAudioOutput(audio_output_, audio_output_.SampleRate());
@@ -183,9 +195,10 @@ class ReTerminalD1001Board final : public Board {
                                        "Built-in LSM6DS3TR-C gyroscope") &&
                 registered;
         }
-        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s",
+        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s, battery=%s",
                  touch_status == ESP_OK ? "polling" : "off", audio_status == ESP_OK ? "ES8311" : "off",
-                 inertial_sensors_.acceleration_available() ? "LSM6DS3TR-C" : "off");
+                 inertial_sensors_.acceleration_available() ? "LSM6DS3TR-C" : "off",
+                 !battery_.available() ? "off" : (battery_.using_fuel_gauge() ? "BQ27220" : "ADC"));
         return registered && context.Publish(registration) ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
 
@@ -221,6 +234,7 @@ class ReTerminalD1001Board final : public Board {
                                                                .angular_velocity_timer_name = "d1001_gyro"}};
     reterminal_d1001::D1001PowerController power_;
     reterminal_d1001::D1001PowerKey power_key_;
+    reterminal_d1001::BatteryPeripheral battery_{};
     wifi::EspHostedRadio wifi_radio_{};
     wifi::WifiManager wifi_{wifi_radio_};
     reterminal_d1001::D1001Presentation presentation_;

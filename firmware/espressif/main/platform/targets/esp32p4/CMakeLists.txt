@@ -3,6 +3,7 @@
 # ESP32-S31 so a new SoC does not inherit ESP-Hosted or P4-only transports.
 list(APPEND micropixel_requires
     bosch_sensorapi
+    esp_adc
     esp_driver_sdmmc
     sdmmc
     esp_hw_support
