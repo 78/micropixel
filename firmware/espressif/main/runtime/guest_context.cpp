@@ -55,9 +55,10 @@ GuestContext::GuestContext(const micropixel_aot_package_t& package, device::Devi
       gpio_endpoint_(*this),
       haptics_endpoint_(*this),
       power_info_endpoint_(*this),
+      camera_endpoint_(*this),
       service_registry_(timer_endpoint_, system_endpoint_, storage_endpoint_, resource_endpoint_, random_endpoint_,
                         graphics_endpoint_, input_endpoint_, audio_endpoint_, devices_endpoint_, sensors_endpoint_,
-                        gpio_endpoint_, haptics_endpoint_, power_info_endpoint_) {
+                        gpio_endpoint_, haptics_endpoint_, power_info_endpoint_, camera_endpoint_) {
     (void)std::snprintf(app_id_.data(), app_id_.size(), "%s", reinterpret_cast<const char*>(package.app_id));
     const auto audio_result = devices_.audio().ResumeAll();
     audio_foreground_ready_ = audio_result || audio_result.error().status == MICROPIXEL_STATUS_UNSUPPORTED;
@@ -85,6 +86,7 @@ GuestContext::~GuestContext() {
     sensors_.Shutdown();
     gpio_.Shutdown();
     haptics_.Shutdown();
+    CameraClose();
     audio_playback_.Shutdown();
     pcm_stream_.Shutdown();
     (void)devices_.audio().StopAll();
@@ -121,6 +123,9 @@ bool GuestContext::Suspend(TickType_t timeout) {
     sensors_.Suspend();
     gpio_.Suspend();
     haptics_.Suspend();
+    if (camera_opened_) {
+        devices_.camera().StopPreview();
+    }
     const bool timers_suspended = timers_.Suspend();
     auto audio_result = devices_.audio().SuspendAll();
     const bool audio_suspended = audio_result || audio_result.error().status == MICROPIXEL_STATUS_UNSUPPORTED;
@@ -172,6 +177,9 @@ bool GuestContext::Resume() {
     }
     touch_events_.Resume();
     key_events_.Resume();
+    if (camera_opened_ && camera_preview_width_ > 0U && camera_preview_height_ > 0U) {
+        (void)devices_.camera().StartPreview(camera_preview_width_, camera_preview_height_);
+    }
     // Before the Guest wakes: its first frame after RESUME must be shown.
     direct_surface_.Resume();
     events_.Resume();
@@ -186,6 +194,9 @@ bool GuestContext::RequestStop() {
     sensors_.Suspend();
     gpio_.Suspend();
     haptics_.Suspend();
+    if (camera_opened_) {
+        devices_.camera().StopPreview();
+    }
     (void)timers_.Suspend();
     (void)devices_.audio().SuspendAll();
     micropixel_event_t stop_event{};
@@ -208,6 +219,9 @@ void GuestContext::ForceStop() {
     sensors_.Suspend();
     gpio_.Suspend();
     haptics_.Suspend();
+    if (camera_opened_) {
+        devices_.camera().StopPreview();
+    }
     (void)timers_.Suspend();
     (void)devices_.audio().SuspendAll();
     events_.Close();
@@ -275,6 +289,117 @@ ServiceResult<micropixel_text_metrics_t> GuestContext::MeasureText(micropixel_fo
     auto result = devices_.graphics().MeasureText(font_handle, text, text_length);
     return result ? ServiceResult<micropixel_text_metrics_t>{*result}
                   : FailService<micropixel_text_metrics_t>(result.error().status);
+}
+
+ServiceResult<micropixel_camera_info_t> GuestContext::CameraGetInfo() {
+    auto result = devices_.camera().GetInfo();
+    if (!result) {
+        return FailService<micropixel_camera_info_t>(result.error().status);
+    }
+    micropixel_camera_info_t info{};
+    info.size = sizeof(info);
+    info.available = result->available ? 1U : 0U;
+    info.sensor_width = result->sensor_width;
+    info.sensor_height = result->sensor_height;
+    info.default_preview_width = result->default_preview_width;
+    info.default_preview_height = result->default_preview_height;
+    return ServiceResult<micropixel_camera_info_t>{info};
+}
+
+ServiceResult<micropixel_camera_open_response_t> GuestContext::CameraOpen(uint16_t target_width,
+                                                                          uint16_t target_height) {
+    auto info = devices_.camera().GetInfo();
+    if (!info) {
+        return FailService<micropixel_camera_open_response_t>(info.error().status);
+    }
+    const uint16_t width = target_width != 0U ? target_width : info->default_preview_width;
+    const uint16_t height = target_height != 0U ? target_height : info->default_preview_height;
+    const uint32_t needed = sizeof(micropixel_camera_capture_frame_response_t) +
+                            static_cast<uint32_t>(width) * static_cast<uint32_t>(height) * 2U;
+    if (width == 0U || height == 0U || needed > MICROPIXEL_CAMERA_MAX_RESPONSE_BYTES) {
+        return FailService<micropixel_camera_open_response_t>(MICROPIXEL_STATUS_INVALID_ARGUMENT);
+    }
+    auto started = devices_.camera().StartPreview(width, height);
+    if (!started) {
+        return FailService<micropixel_camera_open_response_t>(started.error().status);
+    }
+    camera_opened_ = true;
+    camera_preview_width_ = width;
+    camera_preview_height_ = height;
+    micropixel_camera_open_response_t out{};
+    out.size = sizeof(out);
+    out.width = width;
+    out.height = height;
+    return ServiceResult<micropixel_camera_open_response_t>{out};
+}
+
+int32_t GuestContext::CameraCaptureFrame(uint32_t timeout_ms, uint8_t* response, uint32_t response_capacity,
+                                         uint32_t& response_size_out) {
+    response_size_out = 0U;
+    if (!camera_opened_) {
+        return MICROPIXEL_STATUS_STALE_STATE;
+    }
+    constexpr uint32_t kHeaderBytes = sizeof(micropixel_camera_capture_frame_response_t);
+    const uint32_t pixel_bytes =
+        static_cast<uint32_t>(camera_preview_width_) * static_cast<uint32_t>(camera_preview_height_) * 2U;
+    if (response == nullptr || response_capacity < kHeaderBytes + pixel_bytes) {
+        return MICROPIXEL_STATUS_BUFFER_TOO_SMALL;
+    }
+    uint16_t out_w = 0U;
+    uint16_t out_h = 0U;
+    auto captured = devices_.camera().CapturePreviewRgb565(response + kHeaderBytes, response_capacity - kHeaderBytes,
+                                                           out_w, out_h, timeout_ms > 0U ? timeout_ms : 1000U);
+    if (!captured) {
+        return captured.error().status;
+    }
+    const uint32_t actual_bytes = static_cast<uint32_t>(out_w) * static_cast<uint32_t>(out_h) * 2U;
+    micropixel_camera_capture_frame_response_t header{};
+    header.size = sizeof(header);
+    header.width = out_w;
+    header.height = out_h;
+    header.pixel_bytes = actual_bytes;
+    std::memcpy(response, &header, sizeof(header));
+    response_size_out = kHeaderBytes + actual_bytes;
+    return MICROPIXEL_STATUS_OK;
+}
+
+int32_t GuestContext::CameraCaptureJpeg(uint16_t target_width, uint16_t target_height, uint8_t quality,
+                                        uint32_t timeout_ms, uint8_t* response, uint32_t response_capacity,
+                                        uint32_t& response_size_out) {
+    response_size_out = 0U;
+    constexpr uint32_t kHeaderBytes = sizeof(micropixel_camera_capture_jpeg_response_t);
+    if (response == nullptr || response_capacity <= kHeaderBytes) {
+        return MICROPIXEL_STATUS_BUFFER_TOO_SMALL;
+    }
+    const uint16_t width = target_width != 0U ? target_width : 640U;
+    const uint16_t height = target_height != 0U ? target_height : 480U;
+    const uint8_t q = quality != 0U ? quality : 82U;
+    auto captured = devices_.camera().CaptureJpeg(width, height, q, timeout_ms > 0U ? timeout_ms : 2000U);
+    if (!captured) {
+        return captured.error().status;
+    }
+    const device::CameraJpegBuffer& jpeg = *captured;
+    if (jpeg.size() == 0U || jpeg.size() > response_capacity - kHeaderBytes) {
+        return MICROPIXEL_STATUS_BUFFER_TOO_SMALL;
+    }
+    micropixel_camera_capture_jpeg_response_t header{};
+    header.size = sizeof(header);
+    header.width = jpeg.width();
+    header.height = jpeg.height();
+    header.jpeg_bytes = static_cast<uint32_t>(jpeg.size());
+    std::memcpy(response, &header, sizeof(header));
+    std::memcpy(response + kHeaderBytes, jpeg.data(), jpeg.size());
+    response_size_out = kHeaderBytes + header.jpeg_bytes;
+    return MICROPIXEL_STATUS_OK;
+}
+
+void GuestContext::CameraClose() {
+    if (camera_opened_) {
+        devices_.camera().StopPreview();
+        camera_opened_ = false;
+        camera_preview_width_ = 0U;
+        camera_preview_height_ = 0U;
+    }
 }
 
 }  // namespace micropixel::runtime

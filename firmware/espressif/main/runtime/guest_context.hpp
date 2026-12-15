@@ -328,6 +328,15 @@ class GuestContext final {
     [[nodiscard]] ServiceResult<void> KvRemove(const char* key, uint32_t key_length) {
         return storage_.Remove(key, key_length);
     }
+    [[nodiscard]] ServiceResult<micropixel_camera_info_t> CameraGetInfo();
+    [[nodiscard]] ServiceResult<micropixel_camera_open_response_t> CameraOpen(uint16_t target_width,
+                                                                              uint16_t target_height);
+    [[nodiscard]] int32_t CameraCaptureFrame(uint32_t timeout_ms, uint8_t* response, uint32_t response_capacity,
+                                             uint32_t& response_size_out);
+    [[nodiscard]] int32_t CameraCaptureJpeg(uint16_t target_width, uint16_t target_height, uint8_t quality,
+                                            uint32_t timeout_ms, uint8_t* response, uint32_t response_capacity,
+                                            uint32_t& response_size_out);
+    void CameraClose();
 
    private:
     static bool ResolveTextureForGraphics(void* context, micropixel_texture_handle_t texture_handle,
@@ -367,10 +376,14 @@ class GuestContext final {
     GpioServiceEndpoint gpio_endpoint_;
     HapticsServiceEndpoint haptics_endpoint_;
     PowerInfoServiceEndpoint power_info_endpoint_;
+    CameraServiceEndpoint camera_endpoint_;
     ServiceRegistry service_registry_;
     uint32_t core_sequence_{};
     bool suspended_{};
     bool audio_foreground_ready_{};
+    bool camera_opened_{};
+    uint16_t camera_preview_width_{};
+    uint16_t camera_preview_height_{};
 };
 
 }  // namespace micropixel::runtime
