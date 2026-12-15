@@ -90,5 +90,28 @@
     "verify_files": {
       "stb_image_write.h": "cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05"
     }
+  },
+  "micro-opus": {
+    "repository": "https://github.com/esphome-libs/micro-opus",
+    "commit": "8354085908683c6130e32a832aeec8a7ca115c51",
+    "tag": "v0.4.1",
+    "license": "Apache-2.0 (see LICENSE; bundled Opus retains its own license)",
+    "url": "https://codeload.github.com/esphome-libs/micro-opus/tar.gz/8354085908683c6130e32a832aeec8a7ca115c51",
+    "verify_files": {
+      "LICENSE": "5b9f1b8e340e9e3da4c0698ad802f307ef18458bc19da6a8d73c26390af5a6be",
+      "src/ogg_opus_decoder.cpp": "20b42fa9aba9b617c206f9e06427396e2ec6d24a978a8bf6a8cb4e3081cd10cc"
+    },
+    "archive_sha256": "d44c6db7e1aed432b071a4d1fe0b07055383eadd749de01ed4a0deb68a4b6135"
+  },
+  "micro-ogg-demuxer": {
+    "repository": "https://github.com/esphome-libs/micro-ogg-demuxer",
+    "commit": "865ad9d831e7dc76bb9c142607bae33fc75648e7",
+    "license": "Apache-2.0",
+    "url": "https://codeload.github.com/esphome-libs/micro-ogg-demuxer/tar.gz/865ad9d831e7dc76bb9c142607bae33fc75648e7",
+    "verify_files": {
+      "LICENSE": "9d32abddf41d631e572f7b418ee1c3a22d6d87b934f7d45a026bcbf742e87dc5",
+      "src/ogg_demuxer.cpp": "9b21376581127a30f5973abd159fcc8e4190bb57ab16f3769502bc00aa82d288"
+    },
+    "archive_sha256": "bb81cc1b64d1d888e5d5c93d12d07629887d1a197ab699e196fc37698e9f47bd"
   }
 }

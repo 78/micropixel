@@ -1,0 +1,4 @@
+/* BL616CL Flash XIP with the board's 4 MiB PSRAM window. */
+#undef CONFIG_FLASH_XIP_LENGTH
+#define CONFIG_FLASH_XIP_LENGTH 0x370000
+#include "@BL_SDK_BASE@/bsp/board/bl616cldk/bl616cl_common.ld.in"
