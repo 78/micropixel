@@ -2,6 +2,7 @@
 
 #include "device/contracts/audio.hpp"
 #include "device/contracts/battery.hpp"
+#include "device/contracts/camera.hpp"
 #include "device/contracts/graphics.hpp"
 #include "device/contracts/input.hpp"
 #include "device/contracts/wifi.hpp"
@@ -116,6 +117,23 @@ class UnavailableBattery final : public device::Battery {
    public:
     [[nodiscard]] device::BatterySnapshot Snapshot() override { return {}; }
     void SetStateChangeSink(device::BatteryStateChangeSink, void*) override {}
+};
+
+class UnavailableCamera final : public device::Camera {
+   public:
+    [[nodiscard]] bool Available() const override { return false; }
+    [[nodiscard]] int32_t GetInfo(device::CameraInfo& info_out) const override {
+        info_out = {};
+        return MICROPIXEL_STATUS_UNSUPPORTED;
+    }
+    [[nodiscard]] int32_t StartPreview(uint16_t, uint16_t) override { return MICROPIXEL_STATUS_UNSUPPORTED; }
+    [[nodiscard]] int32_t CapturePreviewRgb565(uint8_t*, size_t, uint16_t&, uint16_t&, uint32_t) override {
+        return MICROPIXEL_STATUS_UNSUPPORTED;
+    }
+    void StopPreview() override {}
+    [[nodiscard]] int32_t CaptureJpeg(uint16_t, uint16_t, uint8_t, uint32_t, device::CameraJpegBuffer&) override {
+        return MICROPIXEL_STATUS_UNSUPPORTED;
+    }
 };
 
 class UnavailableWifi final : public device::Wifi {
