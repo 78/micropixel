@@ -18,6 +18,7 @@
 #include "platform/boards/reterminal-d1001/power_key.hpp"
 #include "platform/boards/reterminal-d1001/presentation.hpp"
 #include "platform/boards/reterminal-d1001/rtc_clock.hpp"
+#include "platform/boards/reterminal-d1001/sd_card.hpp"
 #include "platform/boards/reterminal-d1001/touch_hardware.hpp"
 #include "platform/drivers/sensors/lsm6ds3.hpp"
 #include "platform/lvgl/guest_graphics_operations.hpp"
@@ -140,6 +141,9 @@ class ReTerminalD1001Board final : public Board {
             ESP_LOGW(kTag, "battery monitor unavailable: %s", esp_err_to_name(battery_status));
         }
 
+        // microSD on SDMMC slot 0 is optional removable App storage; without a
+        // card at boot, Apps stay in the internal NOR app_store partition.
+        sd_card_.Initialize();
         // USB development screenshots take the same path as Remote Control.
         // It also starts the MPX1 local-control transport. Capture, App
         // installation and synthetic touch injection must stay available even
@@ -179,6 +183,9 @@ class ReTerminalD1001Board final : public Board {
         if (battery_status == ESP_OK) {
             registration.SetBattery(battery_);
         }
+        if (sd_card_.storage() != nullptr) {
+            registration.SetAppStorage(*sd_card_.storage(), 0U, /*removable=*/true);
+        }
         registration.SetLocalControl(state_.local_control);
         if (audio_status == ESP_OK) {
             registration.SetAudioOutput(audio_output_, audio_output_.SampleRate());
@@ -199,11 +206,11 @@ class ReTerminalD1001Board final : public Board {
                                        "Built-in LSM6DS3TR-C gyroscope") &&
                 registered;
         }
-        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s, battery=%s, rtc=%s",
+        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s, battery=%s, rtc=%s, sd=%s",
                  touch_status == ESP_OK ? "polling" : "off", audio_status == ESP_OK ? "ES8311" : "off",
                  inertial_sensors_.acceleration_available() ? "LSM6DS3TR-C" : "off",
                  !battery_.available() ? "off" : (battery_.using_fuel_gauge() ? "BQ27220" : "ADC"),
-                 rtc_clock_.available() ? "PCF8563" : "off");
+                 rtc_clock_.available() ? "PCF8563" : "off", sd_card_.storage() != nullptr ? "SDMMC" : "empty");
         return registered && context.Publish(registration) ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
 
@@ -241,6 +248,7 @@ class ReTerminalD1001Board final : public Board {
     reterminal_d1001::D1001PowerKey power_key_;
     reterminal_d1001::BatteryPeripheral battery_{};
     reterminal_d1001::RtcClock rtc_clock_{};
+    reterminal_d1001::SdCard sd_card_{};
     wifi::EspHostedRadio wifi_radio_{};
     wifi::WifiManager wifi_{wifi_radio_};
     reterminal_d1001::D1001Presentation presentation_;
