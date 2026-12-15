@@ -21,7 +21,7 @@ constexpr char kTag[] = "micropixel_guest";
 GuestContext::GuestContext(const micropixel_aot_package_t& package, device::DeviceServices& devices,
                            work::BackgroundExecutor& background_executor, std::string_view effective_locale,
                            const micropixel_system_launch_arguments_response_t& launch_arguments,
-                           GuestLogSink* log_sink)
+                           GuestLogSink* log_sink, AppStore* app_store)
     : devices_(devices),
       log_sink_(log_sink),
       clock_origin_us_(esp_timer_get_time()),
@@ -40,6 +40,7 @@ GuestContext::GuestContext(const micropixel_aot_package_t& package, device::Devi
       raster_(false),
 #endif
       storage_(package),
+      camera_album_(app_store),
       touch_events_(events_, devices_.input(), clock_origin_us_),
       key_events_(events_, devices_.input(), clock_origin_us_),
       timer_endpoint_(*this),
@@ -400,6 +401,43 @@ void GuestContext::CameraClose() {
         camera_preview_width_ = 0U;
         camera_preview_height_ = 0U;
     }
+}
+
+ServiceResult<micropixel_camera_photo_save_response_t> GuestContext::CameraPhotoSave(
+    const micropixel_camera_photo_save_request_t& request, const uint8_t* thumb_data, const uint8_t* jpeg_data) {
+    // BundleFs::Commit() on large removable SD cards temporarily allocates two
+    // catalog verification buffers (~2 MiB PSRAM). Pause CSI streaming across
+    // the atomic microSD commit so ~4.3 MiB of camera DMA buffers are freed for
+    // the commit, then transparently resume preview.
+    const bool was_streaming = camera_opened_;
+    if (was_streaming) {
+        devices_.camera().StopPreview();
+    }
+    micropixel_camera_photo_save_response_t out{};
+    const int32_t status = camera_album_.Save(request, thumb_data, jpeg_data, out);
+    if (was_streaming && camera_preview_width_ > 0U && camera_preview_height_ > 0U) {
+        if (!devices_.camera().StartPreview(camera_preview_width_, camera_preview_height_)) {
+            camera_opened_ = false;
+        }
+    }
+    if (status != MICROPIXEL_STATUS_OK) {
+        return FailService<micropixel_camera_photo_save_response_t>(status);
+    }
+    return out;
+}
+
+int32_t GuestContext::CameraPhotoDelete(uint32_t photo_id) {
+    const bool was_streaming = camera_opened_;
+    if (was_streaming) {
+        devices_.camera().StopPreview();
+    }
+    const int32_t status = camera_album_.Delete(photo_id);
+    if (was_streaming && camera_preview_width_ > 0U && camera_preview_height_ > 0U) {
+        if (!devices_.camera().StartPreview(camera_preview_width_, camera_preview_height_)) {
+            camera_opened_ = false;
+        }
+    }
+    return status;
 }
 
 }  // namespace micropixel::runtime

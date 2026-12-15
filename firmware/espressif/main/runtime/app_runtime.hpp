@@ -21,6 +21,7 @@ class BackgroundExecutor;
 
 namespace micropixel::runtime {
 
+class AppStore;
 class GuestLogSink;
 
 enum class AppRuntimeError {
@@ -58,7 +59,7 @@ class AppRuntime final {
 
     [[nodiscard]] static std::expected<AppRuntime, AppRuntimeError> Initialize(
         device::DeviceServices& devices, work::BackgroundExecutor& background_executor,
-        std::string_view effective_locale, GuestLogSink* log_sink = nullptr);
+        std::string_view effective_locale, GuestLogSink* log_sink = nullptr, AppStore* app_store = nullptr);
     [[nodiscard]] bool SetEffectiveLocale(std::string_view effective_locale);
     [[nodiscard]] AppRunOutcome RunApp(const InstalledApp& app,
                                        const micropixel_system_launch_arguments_response_t& launch_arguments,
@@ -70,13 +71,15 @@ class AppRuntime final {
 
    private:
     AppRuntime(device::DeviceServices& devices, work::BackgroundExecutor& background_executor, WamrRuntime wamr,
-               SemaphoreHandle_t session_mutex, std::string_view effective_locale, GuestLogSink* log_sink);
+               SemaphoreHandle_t session_mutex, std::string_view effective_locale, GuestLogSink* log_sink,
+               AppStore* app_store);
     [[nodiscard]] bool TakeSessionLock();
     void GiveSessionLock();
 
     device::DeviceServices& devices_;
     work::BackgroundExecutor& background_executor_;
     GuestLogSink* log_sink_{};
+    AppStore* app_store_{};
     WamrRuntime wamr_;
     SemaphoreHandle_t session_mutex_{};
     AppSession* active_session_{};

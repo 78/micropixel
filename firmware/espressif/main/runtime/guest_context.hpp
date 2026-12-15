@@ -17,6 +17,7 @@
 #include "runtime/services/direct_surface_service.hpp"
 #include "runtime/services/gpio_service.hpp"
 #include "runtime/services/haptics_service.hpp"
+#include "runtime/services/camera_album.hpp"
 #include "runtime/services/raster_service.hpp"
 #include "runtime/services/sensor_service.hpp"
 #include "runtime/services/storage_service.hpp"
@@ -42,7 +43,8 @@ class GuestContext final {
    public:
     GuestContext(const micropixel_aot_package_t& package, device::DeviceServices& devices,
                  work::BackgroundExecutor& background_executor, std::string_view effective_locale,
-                 const micropixel_system_launch_arguments_response_t& launch_arguments, GuestLogSink* log_sink);
+                 const micropixel_system_launch_arguments_response_t& launch_arguments, GuestLogSink* log_sink,
+                 AppStore* app_store = nullptr);
     GuestContext(const GuestContext&) = delete;
     GuestContext& operator=(const GuestContext&) = delete;
     ~GuestContext();
@@ -337,6 +339,17 @@ class GuestContext final {
                                             uint32_t timeout_ms, uint8_t* response, uint32_t response_capacity,
                                             uint32_t& response_size_out);
     void CameraClose();
+    [[nodiscard]] int32_t CameraPhotoList(uint8_t* response, uint32_t response_capacity,
+                                          uint32_t& response_size_out) const {
+        return camera_album_.List(response, response_capacity, response_size_out);
+    }
+    [[nodiscard]] ServiceResult<micropixel_camera_photo_save_response_t> CameraPhotoSave(
+        const micropixel_camera_photo_save_request_t& request, const uint8_t* thumb_data, const uint8_t* jpeg_data);
+    [[nodiscard]] int32_t CameraPhotoRead(uint32_t photo_id, uint8_t part, uint8_t* response,
+                                          uint32_t response_capacity, uint32_t& response_size_out) const {
+        return camera_album_.Read(photo_id, part, response, response_capacity, response_size_out);
+    }
+    [[nodiscard]] int32_t CameraPhotoDelete(uint32_t photo_id);
 
    private:
     static bool ResolveTextureForGraphics(void* context, micropixel_texture_handle_t texture_handle,
@@ -361,6 +374,7 @@ class GuestContext final {
     DirectSurfaceService direct_surface_;
     RasterService raster_;
     StorageService storage_;
+    CameraAlbum camera_album_;
     TouchEventBridge touch_events_;
     KeyEventBridge key_events_;
     TimerServiceEndpoint timer_endpoint_;

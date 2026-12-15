@@ -79,7 +79,8 @@ void AppSession::ContextDeleter::operator()(GuestContext* context) const {
 std::expected<AppSession, AppSessionFailure> AppSession::Create(
     device::DeviceServices& devices, work::BackgroundExecutor& background_executor,
     const micropixel_bundle_source_t& source, std::string_view effective_locale,
-    const micropixel_system_launch_arguments_response_t& launch_arguments, GuestLogSink* log_sink) {
+    const micropixel_system_launch_arguments_response_t& launch_arguments, GuestLogSink* log_sink,
+    AppStore* app_store) {
     int64_t stage_started_us = esp_timer_get_time();
     ESP_LOGD(kTag, "AppSession stage begin: package");
     auto package_result = AotPackage::Load(source);
@@ -140,7 +141,7 @@ std::expected<AppSession, AppSessionFailure> AppSession::Create(
     ContextPtr context(context_storage == nullptr
                            ? nullptr
                            : std::construct_at(context_storage, package.raw(), devices, background_executor,
-                                               effective_locale, launch_arguments, log_sink));
+                                               effective_locale, launch_arguments, log_sink, app_store));
     if (context == nullptr || !context->valid()) {
         ESP_LOGE(kTag, "unable to initialize bounded Guest services");
         return std::unexpected(

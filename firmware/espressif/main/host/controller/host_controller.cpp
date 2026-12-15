@@ -4129,7 +4129,7 @@ void HostController::Run() {
     controls_.UpdateAppLifecycle(nullptr, "not_running");
 
     auto runtime_result =
-        runtime::AppRuntime::Initialize(devices_, background_executor_, locale.effective(), &system_logs_);
+        runtime::AppRuntime::Initialize(devices_, background_executor_, locale.effective(), &system_logs_, &app_store_);
     if (!runtime_result) {
         ESP_LOGE(kTag, "AppRuntime initialization failed: error=%u", static_cast<unsigned>(runtime_result.error()));
         RunUnavailableHall(shell_, network_, battery_, wifi_, cellular_, power_, power_state_, *catalog,
