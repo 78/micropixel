@@ -43,6 +43,8 @@ enum class AppSessionError {
     kRequiredFont,
 };
 
+class AppStore;
+
 struct AppSessionFailure final {
     AppSessionError code{};
     std::array<char, MICROPIXEL_BUNDLE_APP_ID_MAX_LENGTH + 1U> app_id{};
@@ -67,7 +69,8 @@ class AppSession final {
     [[nodiscard]] static std::expected<AppSession, AppSessionFailure> Create(
         device::DeviceServices& devices, work::BackgroundExecutor& background_executor,
         const micropixel_bundle_source_t& source, std::string_view effective_locale,
-        const micropixel_system_launch_arguments_response_t& launch_arguments, GuestLogSink* log_sink = nullptr);
+        const micropixel_system_launch_arguments_response_t& launch_arguments, GuestLogSink* log_sink = nullptr,
+        AppStore* app_store = nullptr);
     [[nodiscard]] std::expected<void, AppSessionFailure> Run();
     [[nodiscard]] bool Suspend(TickType_t timeout);
     [[nodiscard]] bool Resume();

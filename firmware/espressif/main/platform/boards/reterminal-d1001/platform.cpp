@@ -11,6 +11,7 @@
 #include "platform/boards/reterminal-d1001/battery_peripheral.hpp"
 #include "platform/boards/reterminal-d1001/board_config.hpp"
 #include "platform/boards/reterminal-d1001/board_hardware.hpp"
+#include "platform/boards/reterminal-d1001/camera_hardware.hpp"
 #include "platform/boards/reterminal-d1001/d1001_state.hpp"
 #include "platform/boards/reterminal-d1001/display_hardware.hpp"
 #include "platform/boards/reterminal-d1001/inertial_axis.hpp"
@@ -65,6 +66,9 @@ class ReTerminalD1001Board final : public Board {
         ESP_RETURN_ON_ERROR(state_.system_i2c_executor.Initialize(), kTag, "start system I2C executor failed");
         ESP_RETURN_ON_ERROR(state_.touch_i2c_executor.Initialize(), kTag, "start touch I2C executor failed");
         ESP_RETURN_ON_ERROR(hardware_.ResetPanelAndTouch(), kTag, "reset panel and touch failed");
+        if (const esp_err_t cam_pwr = hardware_.PowerOnCamera(); cam_pwr != ESP_OK) {
+            ESP_LOGW(kTag, "camera power-on failed: %s", esp_err_to_name(cam_pwr));
+        }
         ESP_RETURN_ON_ERROR(InitializeDisplayHardware(state_), kTag, "initialize JD9365 display failed");
         ESP_RETURN_ON_ERROR(RegisterLvglDisplay(state_), kTag, "register LVGL display failed");
 
@@ -119,6 +123,16 @@ class ReTerminalD1001Board final : public Board {
         // the Host. D1001InertialAxis maps chip axes to the 800x1280 portrait
         // device frame (+y, +x, -z).
         inertial_sensors_.Initialize(hardware_.I2cBus(), state_.system_i2c_executor);
+
+        // The SC2356 MIPI-CSI camera shares I2C0 with GSL3670 touch and is
+        // optional: a missing sensor only disables camera capabilities.
+        esp_err_t camera_status = EnsureTouchI2cBus(state_);
+        if (camera_status == ESP_OK) {
+            camera_status = camera_.Initialize(state_.touch_i2c_bus, state_.touch_i2c_executor);
+        }
+        if (camera_status != ESP_OK) {
+            ESP_LOGW(kTag, "SC2356 camera unavailable for this boot: %s", esp_err_to_name(camera_status));
+        }
 
         // The green key is optional: failure to configure it costs the key,
         // never the boot. A short press toggles the screen; a one-second hold
@@ -179,6 +193,9 @@ class ReTerminalD1001Board final : public Board {
         if (audio_status == ESP_OK) {
             registration.SetAudioOutput(audio_output_, audio_output_.SampleRate());
         }
+        if (camera_status == ESP_OK) {
+            registration.SetCamera(camera_, "Built-in SC2356 MIPI-CSI camera");
+        }
         // Wi-Fi runs on the on-board ESP32-C6 over ESP-Hosted SDIO. A missing or
         // mismatched coprocessor firmware only costs the network.
         registration.SetWifi(wifi_);
@@ -195,10 +212,11 @@ class ReTerminalD1001Board final : public Board {
                                        "Built-in LSM6DS3TR-C gyroscope") &&
                 registered;
         }
-        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s, battery=%s",
+        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s, battery=%s, camera=%s",
                  touch_status == ESP_OK ? "polling" : "off", audio_status == ESP_OK ? "ES8311" : "off",
                  inertial_sensors_.acceleration_available() ? "LSM6DS3TR-C" : "off",
-                 !battery_.available() ? "off" : (battery_.using_fuel_gauge() ? "BQ27220" : "ADC"));
+                 !battery_.available() ? "off" : (battery_.using_fuel_gauge() ? "BQ27220" : "ADC"),
+                 camera_.Available() ? "SC2356" : "off");
         return registered && context.Publish(registration) ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
 
@@ -235,6 +253,7 @@ class ReTerminalD1001Board final : public Board {
     reterminal_d1001::D1001PowerController power_;
     reterminal_d1001::D1001PowerKey power_key_;
     reterminal_d1001::BatteryPeripheral battery_{};
+    reterminal_d1001::D1001CameraController camera_{};
     wifi::EspHostedRadio wifi_radio_{};
     wifi::WifiManager wifi_{wifi_radio_};
     reterminal_d1001::D1001Presentation presentation_;

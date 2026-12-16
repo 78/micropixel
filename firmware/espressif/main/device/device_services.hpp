@@ -8,6 +8,7 @@
 #include "device/contracts/audio.hpp"
 #include "device/contracts/battery.hpp"
 #include "device/contracts/board_info.hpp"
+#include "device/contracts/camera.hpp"
 #include "device/contracts/devices.hpp"
 #include "device/contracts/gpio.hpp"
 #include "device/contracts/graphics.hpp"
@@ -175,12 +176,31 @@ class RandomService final {
     Random& implementation_;
 };
 
+class CameraService final {
+   public:
+    explicit CameraService(Camera& implementation) : implementation_(implementation) {}
+
+    [[nodiscard]] bool Available() const { return implementation_.Available(); }
+    [[nodiscard]] DeviceResult<CameraInfo> GetInfo() const;
+    [[nodiscard]] DeviceResult<void> StartPreview(uint16_t target_width, uint16_t target_height) const;
+    [[nodiscard]] DeviceResult<void> CapturePreviewRgb565(uint8_t* dst_rgb565_le, size_t dst_capacity,
+                                                          uint16_t& out_width, uint16_t& out_height,
+                                                          uint32_t timeout_ms) const;
+    void StopPreview() const;
+    [[nodiscard]] DeviceResult<CameraJpegBuffer> CaptureJpeg(uint16_t target_width, uint16_t target_height,
+                                                             uint8_t quality, uint32_t timeout_ms) const;
+
+   private:
+    Camera& implementation_;
+};
+
 // Value-owned service façade assembled by FirmwareApp and injected into each
 // Guest runtime session. Concrete Platform objects remain outside Runtime.
 class DeviceServices final {
    public:
     DeviceServices(Graphics& graphics, DisplayInfo display, Input& input, Audio& audio, Random& random,
-                   DeviceCatalog& devices, Sensors& sensors, Gpio& gpio, Haptics& haptics, Battery& battery)
+                   DeviceCatalog& devices, Sensors& sensors, Gpio& gpio, Haptics& haptics, Battery& battery,
+                   Camera& camera)
         : graphics_(graphics, display),
           input_(input),
           audio_(audio),
@@ -189,7 +209,8 @@ class DeviceServices final {
           sensors_(sensors),
           gpio_(gpio),
           haptics_(haptics),
-          power_info_(devices, battery) {}
+          power_info_(devices, battery),
+          camera_(camera) {}
     DeviceServices(const DeviceServices&) = delete;
     DeviceServices& operator=(const DeviceServices&) = delete;
 
@@ -220,6 +241,9 @@ class DeviceServices final {
     [[nodiscard]] PowerInfoService& power_info() {  // NOLINT(readability-identifier-naming)
         return power_info_;
     }
+    [[nodiscard]] CameraService& camera() {  // NOLINT(readability-identifier-naming)
+        return camera_;
+    }
 
    private:
     GraphicsService graphics_;
@@ -231,6 +255,7 @@ class DeviceServices final {
     GpioService gpio_;
     HapticsService haptics_;
     PowerInfoService power_info_;
+    CameraService camera_;
 };
 
 }  // namespace micropixel::device

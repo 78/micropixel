@@ -345,4 +345,32 @@ DeviceResult<uint32_t> RandomService::U32() const {
     return value;
 }
 
+DeviceResult<CameraInfo> CameraService::GetInfo() const {
+    CameraInfo info{};
+    const int32_t status = implementation_.GetInfo(info);
+    return status == MICROPIXEL_STATUS_OK ? DeviceResult<CameraInfo>{info} : Fail<CameraInfo>(status);
+}
+
+DeviceResult<void> CameraService::StartPreview(uint16_t target_width, uint16_t target_height) const {
+    return StatusResult(implementation_.StartPreview(target_width, target_height));
+}
+
+DeviceResult<void> CameraService::CapturePreviewRgb565(uint8_t* dst_rgb565_le, size_t dst_capacity, uint16_t& out_width,
+                                                       uint16_t& out_height, uint32_t timeout_ms) const {
+    return StatusResult(
+        implementation_.CapturePreviewRgb565(dst_rgb565_le, dst_capacity, out_width, out_height, timeout_ms));
+}
+
+void CameraService::StopPreview() const { implementation_.StopPreview(); }
+
+DeviceResult<CameraJpegBuffer> CameraService::CaptureJpeg(uint16_t target_width, uint16_t target_height,
+                                                          uint8_t quality, uint32_t timeout_ms) const {
+    CameraJpegBuffer jpeg{};
+    const int32_t status = implementation_.CaptureJpeg(target_width, target_height, quality, timeout_ms, jpeg);
+    if (status != MICROPIXEL_STATUS_OK) {
+        return Fail<CameraJpegBuffer>(status);
+    }
+    return jpeg;
+}
+
 }  // namespace micropixel::device

@@ -52,6 +52,15 @@
 #define MICROPIXEL_HAPTICS_INTERFACE_MINOR 0U
 #define MICROPIXEL_POWER_INTERFACE_MAJOR 1U
 #define MICROPIXEL_POWER_INTERFACE_MINOR 0U
+#define MICROPIXEL_CAMERA_INTERFACE_MAJOR 1U
+#define MICROPIXEL_CAMERA_INTERFACE_MINOR 1U
+#define MICROPIXEL_CAMERA_MAX_REQUEST_BYTES 393216U
+#define MICROPIXEL_CAMERA_MAX_RESPONSE_BYTES 1310720U
+#define MICROPIXEL_CAMERA_PHOTO_LIST_MAX 32U
+#define MICROPIXEL_CAMERA_PHOTO_PART_THUMB 0U
+#define MICROPIXEL_CAMERA_PHOTO_PART_JPEG 1U
+#define MICROPIXEL_CAMERA_PHOTO_FLAG_JPEG_VERIFIED (1U << 0U)
+#define MICROPIXEL_CAMERA_PHOTO_FLAG_ON_SD (1U << 1U)
 #define MICROPIXEL_DEVICES_LIST_PAGE_SIZE 16U
 #define MICROPIXEL_DEVICE_NAME_MAX_BYTES 39U
 
@@ -105,6 +114,7 @@ typedef enum micropixel_service_id {
     MICROPIXEL_SERVICE_GPIO = 21,
     MICROPIXEL_SERVICE_HAPTICS = 22,
     MICROPIXEL_SERVICE_POWER = 23,
+    MICROPIXEL_SERVICE_CAMERA = 24,
 } micropixel_service_id_t;
 
 typedef enum micropixel_service_flag {
@@ -552,6 +562,144 @@ typedef struct micropixel_power_info {
     uint8_t reserved0[3];
     uint32_t reserved1[2];
 } micropixel_power_info_t;
+
+typedef enum micropixel_camera_method {
+    MICROPIXEL_CAMERA_METHOD_GET_INFO = 1,
+    MICROPIXEL_CAMERA_METHOD_OPEN = 2,
+    MICROPIXEL_CAMERA_METHOD_CAPTURE_FRAME = 3,
+    MICROPIXEL_CAMERA_METHOD_CAPTURE_JPEG = 4,
+    MICROPIXEL_CAMERA_METHOD_CLOSE = 5,
+    MICROPIXEL_CAMERA_METHOD_PHOTO_LIST = 6,
+    MICROPIXEL_CAMERA_METHOD_PHOTO_SAVE = 7,
+    MICROPIXEL_CAMERA_METHOD_PHOTO_READ = 8,
+    MICROPIXEL_CAMERA_METHOD_PHOTO_DELETE = 9,
+} micropixel_camera_method_t;
+
+typedef struct micropixel_camera_info {
+    uint16_t size;
+    uint8_t available;
+    uint8_t reserved0;
+    uint16_t sensor_width;
+    uint16_t sensor_height;
+    uint16_t default_preview_width;
+    uint16_t default_preview_height;
+    uint32_t reserved1;
+} micropixel_camera_info_t;
+
+typedef struct micropixel_camera_open_request {
+    uint16_t size;
+    uint16_t reserved0;
+    uint16_t target_width;
+    uint16_t target_height;
+} micropixel_camera_open_request_t;
+
+typedef struct micropixel_camera_open_response {
+    uint16_t size;
+    uint16_t reserved0;
+    uint16_t width;
+    uint16_t height;
+} micropixel_camera_open_response_t;
+
+typedef struct micropixel_camera_capture_frame_request {
+    uint16_t size;
+    uint16_t reserved0;
+    uint32_t timeout_ms;
+} micropixel_camera_capture_frame_request_t;
+
+/* Followed immediately by `pixel_bytes` bytes of RGB565 little-endian pixels. */
+typedef struct micropixel_camera_capture_frame_response {
+    uint16_t size;
+    uint16_t width;
+    uint16_t height;
+    uint16_t reserved0;
+    uint32_t pixel_bytes;
+} micropixel_camera_capture_frame_response_t;
+
+typedef struct micropixel_camera_capture_jpeg_request {
+    uint16_t size;
+    uint16_t target_width;
+    uint16_t target_height;
+    uint8_t quality;
+    uint8_t reserved0;
+    uint32_t timeout_ms;
+    uint32_t reserved1;
+} micropixel_camera_capture_jpeg_request_t;
+
+/* Followed immediately by `jpeg_bytes` bytes of JPEG image data. */
+typedef struct micropixel_camera_capture_jpeg_response {
+    uint16_t size;
+    uint16_t width;
+    uint16_t height;
+    uint16_t reserved0;
+    uint32_t jpeg_bytes;
+} micropixel_camera_capture_jpeg_response_t;
+
+typedef struct micropixel_camera_photo_meta {
+    uint32_t photo_id;
+    uint16_t jpeg_width;
+    uint16_t jpeg_height;
+    uint32_t jpeg_bytes;
+    uint16_t thumb_width;
+    uint16_t thumb_height;
+    uint32_t thumb_bytes;
+    uint8_t filter_id;
+    uint8_t flags;
+    uint16_t reserved0;
+    uint64_t created_unix_s;
+} micropixel_camera_photo_meta_t;
+
+/* Followed immediately by `count` micropixel_camera_photo_meta_t entries (newest first). */
+typedef struct micropixel_camera_photo_list_response {
+    uint16_t size;
+    uint16_t count;
+    uint16_t capacity;
+    uint8_t on_removable_sd;
+    uint8_t reserved0;
+} micropixel_camera_photo_list_response_t;
+
+/* Followed immediately by `thumb_bytes` RGB565_LE bytes and `jpeg_bytes` JPEG bytes. */
+typedef struct micropixel_camera_photo_save_request {
+    uint16_t size;
+    uint16_t jpeg_width;
+    uint16_t jpeg_height;
+    uint16_t thumb_width;
+    uint16_t thumb_height;
+    uint8_t filter_id;
+    uint8_t flags;
+    uint32_t thumb_bytes;
+    uint32_t jpeg_bytes;
+    uint32_t reserved0;
+} micropixel_camera_photo_save_request_t;
+
+typedef struct micropixel_camera_photo_save_response {
+    uint16_t size;
+    uint8_t on_removable_sd;
+    uint8_t reserved0;
+    uint32_t photo_id;
+} micropixel_camera_photo_save_response_t;
+
+typedef struct micropixel_camera_photo_read_request {
+    uint16_t size;
+    uint8_t part;
+    uint8_t reserved0;
+    uint32_t photo_id;
+} micropixel_camera_photo_read_request_t;
+
+/* Followed immediately by `data_bytes` payload bytes. */
+typedef struct micropixel_camera_photo_read_response {
+    uint16_t size;
+    uint16_t width;
+    uint16_t height;
+    uint8_t part;
+    uint8_t reserved0;
+    uint32_t data_bytes;
+} micropixel_camera_photo_read_response_t;
+
+typedef struct micropixel_camera_photo_delete_request {
+    uint16_t size;
+    uint16_t reserved0;
+    uint32_t photo_id;
+} micropixel_camera_photo_delete_request_t;
 
 typedef enum micropixel_graphics_method {
     MICROPIXEL_GRAPHICS_METHOD_GET_INFO = 1,
@@ -1878,6 +2026,33 @@ MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_raster_image_t) == 24U, "micropix
 MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_system_locale_response_t) == 36U,
                              "micropixel_system_locale_response_t ABI size changed");
 MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_text_metrics_t) == 16U, "micropixel_text_metrics_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_info_t) == 16U, "micropixel_camera_info_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_open_request_t) == 8U,
+                             "micropixel_camera_open_request_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_open_response_t) == 8U,
+                             "micropixel_camera_open_response_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_capture_frame_request_t) == 8U,
+                             "micropixel_camera_capture_frame_request_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_capture_frame_response_t) == 12U,
+                             "micropixel_camera_capture_frame_response_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_capture_jpeg_request_t) == 16U,
+                             "micropixel_camera_capture_jpeg_request_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_capture_jpeg_response_t) == 12U,
+                             "micropixel_camera_capture_jpeg_response_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_photo_meta_t) == 32U,
+                             "micropixel_camera_photo_meta_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_photo_list_response_t) == 8U,
+                             "micropixel_camera_photo_list_response_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_photo_save_request_t) == 24U,
+                             "micropixel_camera_photo_save_request_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_photo_save_response_t) == 8U,
+                             "micropixel_camera_photo_save_response_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_photo_read_request_t) == 8U,
+                             "micropixel_camera_photo_read_request_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_photo_read_response_t) == 12U,
+                             "micropixel_camera_photo_read_response_t ABI size changed");
+MICROPIXEL_ABI_STATIC_ASSERT(sizeof(micropixel_camera_photo_delete_request_t) == 8U,
+                             "micropixel_camera_photo_delete_request_t ABI size changed");
 
 #if defined(__wasm__)
 #define MICROPIXEL_ABI_IMPORT(name) __attribute__((import_module("micropixel"), import_name(name)))

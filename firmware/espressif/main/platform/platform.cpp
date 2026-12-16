@@ -73,6 +73,10 @@ defaults::UnavailableBattery& MissingBattery() {
     static defaults::UnavailableBattery value;
     return value;
 }
+defaults::UnavailableCamera& MissingCamera() {
+    static defaults::UnavailableCamera value;
+    return value;
+}
 defaults::UnavailableWifi& MissingWifi() {
     static defaults::UnavailableWifi value;
     return value;
@@ -92,10 +96,21 @@ defaults::UnavailableSystemUi& MissingSystemUi() {
 }  // namespace
 
 bool PlatformServices::Complete() const {
-    return graphics != nullptr && input != nullptr && audio != nullptr && battery != nullptr && random != nullptr &&
-           wifi != nullptr && cellular != nullptr && power != nullptr && local_control != nullptr &&
-           devices != nullptr && sensors != nullptr && gpio != nullptr && haptics != nullptr &&
-           board_info.board != nullptr && system_ui != nullptr;
+    return graphics != nullptr && input != nullptr && audio != nullptr && battery != nullptr && camera != nullptr &&
+           random != nullptr && wifi != nullptr && cellular != nullptr && power != nullptr &&
+           local_control != nullptr && devices != nullptr && sensors != nullptr && gpio != nullptr &&
+           haptics != nullptr && board_info.board != nullptr && system_ui != nullptr;
+}
+
+void BoardRegistration::SetCamera(device::Camera& camera, const char* name) {
+    camera_ = &camera;
+    if (name != nullptr) {
+        std::strncpy(camera_name_, name, MICROPIXEL_DEVICE_NAME_MAX_BYTES);
+        camera_name_[MICROPIXEL_DEVICE_NAME_MAX_BYTES] = '\0';
+    } else {
+        std::strncpy(camera_name_, "Built-in camera", MICROPIXEL_DEVICE_NAME_MAX_BYTES);
+        camera_name_[MICROPIXEL_DEVICE_NAME_MAX_BYTES] = '\0';
+    }
 }
 
 void BoardRegistration::SetAudioOutput(audio::AudioOutputPeripheral& output, uint32_t sample_rate,
@@ -174,6 +189,11 @@ bool Platform::Publish(const BoardRegistration& registration) {
     if (audio != nullptr) {
         valid = device_registry_.RegisterAudioOutput() && valid;
     }
+    if (registration.camera_ != nullptr && registration.camera_->Available()) {
+        valid = device_registry_.RegisterCamera(registration.camera_name_[0] != '\0' ? registration.camera_name_
+                                                                                     : "Built-in camera") &&
+                valid;
+    }
     if (registration.battery_ != nullptr || registration.power_ != nullptr) {
         valid = device_registry_.RegisterPower() && valid;
     }
@@ -198,6 +218,7 @@ bool Platform::Publish(const BoardRegistration& registration) {
         .input = registration.input_ != nullptr ? registration.input_ : &MissingInput(),
         .audio = audio != nullptr ? audio : &MissingAudio(),
         .battery = registration.battery_ != nullptr ? registration.battery_ : &MissingBattery(),
+        .camera = registration.camera_ != nullptr ? registration.camera_ : &MissingCamera(),
         .random = &random::SystemRandom(),
         .wifi = registration.wifi_ != nullptr ? registration.wifi_ : &MissingWifi(),
         .cellular = registration.cellular_ != nullptr ? registration.cellular_ : &MissingCellular(),

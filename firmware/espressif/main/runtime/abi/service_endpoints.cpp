@@ -308,6 +308,96 @@ int32_t PowerInfoServiceEndpoint::Call(uint32_t method_id, const uint8_t* reques
                                                 response_size_out);
 }
 
+ServiceDescriptor CameraServiceEndpoint::Describe() const {
+    return ServiceDescriptor{
+        .service_id = MICROPIXEL_SERVICE_CAMERA,
+        .interface_major = MICROPIXEL_CAMERA_INTERFACE_MAJOR,
+        .interface_minor = MICROPIXEL_CAMERA_INTERFACE_MINOR,
+        .flags = MICROPIXEL_SERVICE_FLAG_CALL,
+        .max_request_bytes = MICROPIXEL_CAMERA_MAX_REQUEST_BYTES,
+        .max_response_bytes = MICROPIXEL_CAMERA_MAX_RESPONSE_BYTES,
+    };
+}
+
+int32_t CameraServiceEndpoint::Call(uint32_t method_id, const uint8_t* request, uint32_t request_size,
+                                    uint8_t* response, uint32_t response_capacity, uint32_t& response_size_out) {
+    if (method_id == MICROPIXEL_CAMERA_METHOD_GET_INFO) {
+        if (!EmptyRequest(request_size)) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        return WriteResult<micropixel_camera_info_t>(context_.CameraGetInfo(), response, response_capacity,
+                                                     response_size_out);
+    }
+    if (method_id == MICROPIXEL_CAMERA_METHOD_OPEN) {
+        micropixel_camera_open_request_t wire{};
+        if (!ReadRequest(request, request_size, wire) || wire.size != sizeof(wire) || wire.reserved0 != 0U) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        return WriteResult<micropixel_camera_open_response_t>(
+            context_.CameraOpen(wire.target_width, wire.target_height), response, response_capacity, response_size_out);
+    }
+    if (method_id == MICROPIXEL_CAMERA_METHOD_CAPTURE_FRAME) {
+        micropixel_camera_capture_frame_request_t wire{};
+        if (!ReadRequest(request, request_size, wire) || wire.size != sizeof(wire) || wire.reserved0 != 0U) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        return context_.CameraCaptureFrame(wire.timeout_ms, response, response_capacity, response_size_out);
+    }
+    if (method_id == MICROPIXEL_CAMERA_METHOD_CAPTURE_JPEG) {
+        micropixel_camera_capture_jpeg_request_t wire{};
+        if (!ReadRequest(request, request_size, wire) || wire.size != sizeof(wire) || wire.reserved0 != 0U ||
+            wire.reserved1 != 0U) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        return context_.CameraCaptureJpeg(wire.target_width, wire.target_height, wire.quality, wire.timeout_ms,
+                                          response, response_capacity, response_size_out);
+    }
+    if (method_id == MICROPIXEL_CAMERA_METHOD_CLOSE) {
+        if (!EmptyRequest(request_size)) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        context_.CameraClose();
+        return MICROPIXEL_STATUS_OK;
+    }
+    if (method_id == MICROPIXEL_CAMERA_METHOD_PHOTO_LIST) {
+        if (!EmptyRequest(request_size)) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        return context_.CameraPhotoList(response, response_capacity, response_size_out);
+    }
+    if (method_id == MICROPIXEL_CAMERA_METHOD_PHOTO_SAVE) {
+        constexpr uint32_t kHdrSize = sizeof(micropixel_camera_photo_save_request_t);
+        if (request == nullptr || request_size < kHdrSize) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        micropixel_camera_photo_save_request_t wire{};
+        std::memcpy(&wire, request, kHdrSize);
+        const uint64_t expected = static_cast<uint64_t>(kHdrSize) + wire.thumb_bytes + wire.jpeg_bytes;
+        if (wire.size != kHdrSize || wire.reserved0 != 0U || expected != request_size) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        const uint8_t* thumb_ptr = wire.thumb_bytes > 0U ? (request + kHdrSize) : nullptr;
+        const uint8_t* jpeg_ptr = wire.jpeg_bytes > 0U ? (request + kHdrSize + wire.thumb_bytes) : nullptr;
+        return WriteResult<micropixel_camera_photo_save_response_t>(context_.CameraPhotoSave(wire, thumb_ptr, jpeg_ptr),
+                                                                    response, response_capacity, response_size_out);
+    }
+    if (method_id == MICROPIXEL_CAMERA_METHOD_PHOTO_READ) {
+        micropixel_camera_photo_read_request_t wire{};
+        if (!ReadRequest(request, request_size, wire) || wire.size != sizeof(wire) || wire.reserved0 != 0U) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        return context_.CameraPhotoRead(wire.photo_id, wire.part, response, response_capacity, response_size_out);
+    }
+    if (method_id == MICROPIXEL_CAMERA_METHOD_PHOTO_DELETE) {
+        micropixel_camera_photo_delete_request_t wire{};
+        if (!ReadRequest(request, request_size, wire) || wire.size != sizeof(wire) || wire.reserved0 != 0U) {
+            return MICROPIXEL_STATUS_INVALID_ARGUMENT;
+        }
+        return context_.CameraPhotoDelete(wire.photo_id);
+    }
+    return MICROPIXEL_STATUS_UNSUPPORTED;
+}
+
 SystemServiceEndpoint::SystemServiceEndpoint(std::string_view effective_locale,
                                              const micropixel_system_launch_arguments_response_t& launch_arguments)
     : launch_arguments_(launch_arguments) {
