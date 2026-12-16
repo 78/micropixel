@@ -1,1 +1,2 @@
 sdk/patches/*.patch -whitespace
+apps/*.patch -whitespace

@@ -1,10 +1,9 @@
 # Bouffalo build foundation
 
-This directory introduces external SDK build profiles for BL616CL and BL618DG B0 AP.
-Each profile builds a minimal FreeRTOS/WAMR validation executable. Full MicroPixel
-firmware composition and board display, input, audio and storage adapters are
-separate follow-ups. See [runtime contracts](docs/runtime.md) and the
-[Flash storage adapter](docs/flash-storage.md).
+The BL616CL AVB V10 profile builds the MicroPixel desktop for its 320×480
+panel. The BL618DG B0 AP profile builds a FreeRTOS/WAMR validation executable.
+See [BL616CL bring-up](docs/bl616cl.md), [runtime contracts](docs/runtime.md)
+and the [Flash storage adapter](docs/flash-storage.md).
 
 ## Build
 
@@ -25,9 +24,9 @@ make -C firmware/bouffalo/boards/bl618dg
 use RV32 ILP32F, C++23, disabled exceptions and RTTI. Unused prebuilt multimedia
 and PKA libraries are excluded because the SDK's DG variants use ILP32D. The
 linker continues to enforce ABI compatibility. Outputs stay inside each board's
-ignored `build/`; `CONFIG_SKIP_COMBINE` produces raw images without installation
-partition layouts. These foundation targets are runtime smoke checks, not desktop
-release images. Use `BUILD_DIR=build-other` for a fresh output directory.
+ignored `build/`. BL616CL post-processes its firmware header and writes both 4 MiB
+partition-table banks. BL618DG produces the raw smoke image. Use
+`BUILD_DIR=build-other` for a fresh output directory.
 
 ## Source dependencies
 

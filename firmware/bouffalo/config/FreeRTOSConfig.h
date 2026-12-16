@@ -38,6 +38,9 @@
  *
  * See http://www.freertos.org/a00110.html.
  *----------------------------------------------------------*/
+#if defined(MPX_OPUS_STACK_PSRAM)
+#define configSTACK_ALLOCATION_FROM_SEPARATE_HEAP 1
+#endif
 #define configSUPPORT_STATIC_ALLOCATION 1
 #define configUSE_PREEMPTION 1
 #define configUSE_IDLE_HOOK 0

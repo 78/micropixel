@@ -9,3 +9,6 @@ BUILD_DIR ?= build
 CROSS_COMPILE ?= riscv64-zephyr-elf-
 export BL_SDK_BASE
 include $(BL_SDK_BASE)/project.build
+.DEFAULT_GOAL := all
+.PHONY: all
+all: $(BUILD_DIR)

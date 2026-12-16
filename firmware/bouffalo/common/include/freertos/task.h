@@ -21,6 +21,10 @@ static inline BaseType_t xTaskCreatePinnedToCore(TaskFunction_t function, const 
     }
     return xTaskCreate(function, name, (configSTACK_DEPTH_TYPE)stack_words, argument, priority, task);
 }
+#if defined(MPX_OPUS_STACK_PSRAM)
+BaseType_t mpx_xTaskCreatePinnedToCorePsram(TaskFunction_t function, const char *name, uint32_t stack_bytes,
+                                            void *argument, UBaseType_t priority, TaskHandle_t *task, BaseType_t core);
+#endif
 static inline size_t mpx_stack_free_bytes(TaskHandle_t task) {
     return (size_t)uxTaskGetStackHighWaterMark(task) * sizeof(StackType_t);
 }

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+mainmenu "MicroPixel Desktop BL616CL"
+source "$BL_SDK_BASE/Kconfig"
+
+menu "MicroPixel audio"
+config WAVE_PLAYER_TASK_PRIORITY
+    int "Wave output task priority"
+    range 1 31
+    default 8
+config WAVE_PLAYER_I2S_DSP_LR_MERGE
+    bool "I2S DSP stereo merge"
+    default y
+endmenu
+
+config PSA_WANT_ALG_SHA_256
+    bool "SHA256 package verification"
+    default y

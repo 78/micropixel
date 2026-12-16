@@ -396,6 +396,11 @@ The Bouffalo graphics adapter uses [libpng](https://github.com/pnggroup/libpng)
 [stb_image_write](https://github.com/nothings/stb) (MIT or Unlicense), pinned in
 the same manifest. JPEG decoding uses the public SDK's stb_image header.
 
+The BL616CL desktop builds [micro-opus](https://github.com/esphome-libs/micro-opus)
+and [micro-ogg-demuxer](https://github.com/esphome-libs/micro-ogg-demuxer) from
+the Apache-2.0 sources pinned in the same manifest. It links the portable
+libopus archive shipped by the pinned public SDK.
+
 ## Wio Tracker L2 display
 
 The NV3031B QSPI driver comes from [Tactility at `63991bda`](https://github.com/TactilityProject/Tactility/tree/63991bdabfee7f7905191df163dd7c3335f458b6/Drivers/nv3031b-module).
