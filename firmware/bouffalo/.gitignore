@@ -1,3 +1,4 @@
 /third_party
 /boards/*/build*/
 **/__pycache__/
+/dist/

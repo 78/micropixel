@@ -44,3 +44,25 @@ a board with a different partition table.
 
 At 115200 baud, the console reports `[micropixel] READY: MPX1, UART 115200`.
 Use [control.py](../tools/control.py) to query device status and manage Bundles.
+
+## Install the SDK Demo
+
+Prepare the WASI C++ toolchain as described in the [Guest build guide](../../../guest/README.zh-CN.md)
+and build the pinned AOT compiler using the [WAMR instructions](runtime.md).
+From the repository root, build the portrait Demo Bundle:
+
+```sh
+python3 firmware/bouffalo/tools/build_demo.py
+```
+
+The Bundle is written to `firmware/bouffalo/dist/guest/sdk-demo.bundle.bin`.
+With a writable FAT-formatted SD card mounted on the board and pyserial
+installed on the computer that owns the serial port, install and start it:
+
+```sh
+python3 firmware/bouffalo/tools/control.py --port PORT app install firmware/bouffalo/dist/guest/sdk-demo.bundle.bin --start
+```
+
+The Demo decodes the three sprite atlases at half resolution when the physical
+display's short edge is 320 pixels or less. The Resources page keeps the
+authored sprite sizes, source rectangles, 30 animation frames and alpha blending.
