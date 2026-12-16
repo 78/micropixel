@@ -100,7 +100,9 @@ class SzpiEsp32S3Board final : public Board {
             kTag, "start USB development control failed");
         ESP_RETURN_ON_ERROR(hardware_.SetBrightness(80), kTag, "set startup brightness failed");
 
-        BoardRegistration registration{{
+        // Fixed-size process-lifetime registration lives in PSRAM BSS so it
+        // does not push Initialize() over the frame size limit.
+        static MICROPIXEL_EXT_RAM_BSS BoardRegistration registration{{
             .board = "LCKFB SZPI ESP32-S3",
             .host_chip = "ESP32-S3",
             .firmware_target = "szpi-esp32s3",
