@@ -109,6 +109,35 @@ esp_err_t BoardHardware::ResetPanelAndTouch() {
     return SetExpanderLevel(board::kExpanderTouchReset, true);
 }
 
+esp_err_t BoardHardware::PowerOnCamera() {
+    if (expander_ == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    // Vendor sequence from Seeed's reTerminal D1001 BSP:
+    // CAM_EN = 1 (50 ms) -> CAM_PWDN = 1 -> CAM_RST 1 (10 ms) -> 0 (10 ms) -> 1 (50 ms).
+    ESP_RETURN_ON_ERROR(SetExpanderLevel(board::kExpanderCameraEnable, true), kTag, "enable camera rail failed");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    ESP_RETURN_ON_ERROR(SetExpanderLevel(board::kExpanderCameraPowerDown, true), kTag,
+                        "release camera power-down failed");
+    ESP_RETURN_ON_ERROR(SetExpanderLevel(board::kExpanderCameraReset, true), kTag, "raise camera reset failed");
+    vTaskDelay(pdMS_TO_TICKS(10));
+    ESP_RETURN_ON_ERROR(SetExpanderLevel(board::kExpanderCameraReset, false), kTag, "assert camera reset failed");
+    vTaskDelay(pdMS_TO_TICKS(10));
+    ESP_RETURN_ON_ERROR(SetExpanderLevel(board::kExpanderCameraReset, true), kTag, "release camera reset failed");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return ESP_OK;
+}
+
+esp_err_t BoardHardware::PowerOffCamera() {
+    if (expander_ == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ESP_RETURN_ON_ERROR(SetExpanderLevel(board::kExpanderCameraReset, false), kTag, "hold camera reset failed");
+    ESP_RETURN_ON_ERROR(SetExpanderLevel(board::kExpanderCameraPowerDown, false), kTag,
+                        "assert camera power-down failed");
+    return SetExpanderLevel(board::kExpanderCameraEnable, false);
+}
+
 esp_err_t BoardHardware::SetBrightness(int percent) {
     if (!brightness_ready_) {
         return ESP_ERR_INVALID_STATE;

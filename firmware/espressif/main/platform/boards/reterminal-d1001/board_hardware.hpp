@@ -26,6 +26,10 @@ class BoardHardware final {
     // reset is held low for 10 ms and released for 120 ms; the touch reset is
     // pulsed again by the GSL3670 driver during its own initialization.
     [[nodiscard]] esp_err_t ResetPanelAndTouch();
+    // Vendor power-up and hardware reset sequence for the SC2356 MIPI-CSI
+    // camera via PCA9535 (P0.1 enable, P0.3 power-down release, P1.1 reset).
+    [[nodiscard]] esp_err_t PowerOnCamera();
+    [[nodiscard]] esp_err_t PowerOffCamera();
     [[nodiscard]] esp_err_t SetBrightness(int percent);
     // Drives the expander touch-reset line. `asserted` means the controller is
     // held in reset (the line is active-low).
