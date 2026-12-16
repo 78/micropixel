@@ -104,13 +104,7 @@ bool PlatformServices::Complete() const {
 
 void BoardRegistration::SetCamera(device::Camera& camera, const char* name) {
     camera_ = &camera;
-    if (name != nullptr) {
-        std::strncpy(camera_name_, name, MICROPIXEL_DEVICE_NAME_MAX_BYTES);
-        camera_name_[MICROPIXEL_DEVICE_NAME_MAX_BYTES] = '\0';
-    } else {
-        std::strncpy(camera_name_, "Built-in camera", MICROPIXEL_DEVICE_NAME_MAX_BYTES);
-        camera_name_[MICROPIXEL_DEVICE_NAME_MAX_BYTES] = '\0';
-    }
+    camera_name_ = (name != nullptr && name[0] != '\0') ? name : "Built-in camera";
 }
 
 void BoardRegistration::SetAudioOutput(audio::AudioOutputPeripheral& output, uint32_t sample_rate,
@@ -190,9 +184,10 @@ bool Platform::Publish(const BoardRegistration& registration) {
         valid = device_registry_.RegisterAudioOutput() && valid;
     }
     if (registration.camera_ != nullptr && registration.camera_->Available()) {
-        valid = device_registry_.RegisterCamera(registration.camera_name_[0] != '\0' ? registration.camera_name_
-                                                                                     : "Built-in camera") &&
-                valid;
+        const char* camera_name = (registration.camera_name_ != nullptr && registration.camera_name_[0] != '\0')
+                                      ? registration.camera_name_
+                                      : "Built-in camera";
+        valid = device_registry_.RegisterCamera(camera_name) && valid;
     }
     if (registration.battery_ != nullptr || registration.power_ != nullptr) {
         valid = device_registry_.RegisterPower() && valid;

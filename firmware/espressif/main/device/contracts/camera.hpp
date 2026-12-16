@@ -92,9 +92,8 @@ class Camera {
     [[nodiscard]] virtual int32_t StartPreview(uint16_t target_width, uint16_t target_height) = 0;
     // Copies the newest preview frame into dst_rgb565_le (little-endian RGB565,
     // tightly packed stride = out_width * 2).
-    [[nodiscard]] virtual int32_t CapturePreviewRgb565(uint8_t* dst_rgb565_le, size_t dst_capacity,
-                                                       uint16_t& out_width, uint16_t& out_height,
-                                                       uint32_t timeout_ms) = 0;
+    [[nodiscard]] virtual int32_t CapturePreviewRgb565(uint8_t* dst_rgb565_le, size_t dst_capacity, uint16_t& out_width,
+                                                       uint16_t& out_height, uint32_t timeout_ms) = 0;
     virtual void StopPreview() = 0;
     // Captures a single still JPEG at the requested dimensions. May reuse an
     // active stream or transiently open/close the hardware pipeline.

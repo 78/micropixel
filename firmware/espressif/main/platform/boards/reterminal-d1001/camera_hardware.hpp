@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -44,7 +43,7 @@ class D1001CameraController final : public device::Camera {
                                       uint32_t timeout_ms, device::CameraJpegBuffer& jpeg_out) override;
 
    private:
-    static constexpr size_t kCsiBufferCount = 2U;
+    static constexpr size_t kCsiBufferCount = 3U;
 
     static bool IRAM_ATTR OnGetNewTrans(esp_cam_ctlr_handle_t handle, esp_cam_ctlr_trans_t* trans, void* user_data);
     static bool IRAM_ATTR OnTransFinished(esp_cam_ctlr_handle_t handle, esp_cam_ctlr_trans_t* trans, void* user_data);
@@ -85,6 +84,9 @@ class D1001CameraController final : public device::Camera {
     uint16_t preview_height_{480U};
     bool available_{};
     bool streaming_{};
+    bool csi_enabled_{};
+    bool csi_started_{};
+    bool isp_enabled_{};
 
     // Lightweight AE/AWB state (updated every few frames while streaming).
     uint32_t ae_frame_counter_{};

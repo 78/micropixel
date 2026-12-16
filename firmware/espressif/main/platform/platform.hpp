@@ -113,7 +113,7 @@ class BoardRegistration final {
     uint32_t audio_sample_rate_{};
     device::Battery* battery_{};
     device::Camera* camera_{};
-    char camera_name_[MICROPIXEL_DEVICE_NAME_MAX_BYTES + 1U]{};
+    const char* camera_name_{};
     device::Wifi* wifi_{};
     device::Cellular* cellular_{};
     device::Power* power_{};

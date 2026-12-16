@@ -70,8 +70,9 @@ class ReTerminalD1001Board final : public Board {
         // come up; periodic write-back keeps it aligned with SNTP afterwards.
         rtc_clock_.Initialize(hardware_.I2cBus(), state_.system_i2c_executor);
         ESP_RETURN_ON_ERROR(hardware_.ResetPanelAndTouch(), kTag, "reset panel and touch failed");
-        if (const esp_err_t cam_pwr = hardware_.PowerOnCamera(); cam_pwr != ESP_OK) {
-            ESP_LOGW(kTag, "camera power-on failed: %s", esp_err_to_name(cam_pwr));
+        const esp_err_t camera_power_status = hardware_.PowerOnCamera();
+        if (camera_power_status != ESP_OK) {
+            ESP_LOGW(kTag, "camera power-on failed: %s", esp_err_to_name(camera_power_status));
         }
         ESP_RETURN_ON_ERROR(InitializeDisplayHardware(state_), kTag, "initialize JD9365 display failed");
         ESP_RETURN_ON_ERROR(RegisterLvglDisplay(state_), kTag, "register LVGL display failed");
@@ -130,12 +131,16 @@ class ReTerminalD1001Board final : public Board {
 
         // The SC2356 MIPI-CSI camera shares I2C0 with GSL3670 touch and is
         // optional: a missing sensor only disables camera capabilities.
-        esp_err_t camera_status = EnsureTouchI2cBus(state_);
+        esp_err_t camera_status = camera_power_status;
+        if (camera_status == ESP_OK) {
+            camera_status = EnsureTouchI2cBus(state_);
+        }
         if (camera_status == ESP_OK) {
             camera_status = camera_.Initialize(state_.touch_i2c_bus, state_.touch_i2c_executor);
         }
         if (camera_status != ESP_OK) {
             ESP_LOGW(kTag, "SC2356 camera unavailable for this boot: %s", esp_err_to_name(camera_status));
+            (void)hardware_.PowerOffCamera();
         }
 
         // The green key is optional: failure to configure it costs the key,
@@ -220,8 +225,7 @@ class ReTerminalD1001Board final : public Board {
                  touch_status == ESP_OK ? "polling" : "off", audio_status == ESP_OK ? "ES8311" : "off",
                  inertial_sensors_.acceleration_available() ? "LSM6DS3TR-C" : "off",
                  !battery_.available() ? "off" : (battery_.using_fuel_gauge() ? "BQ27220" : "ADC"),
-                 rtc_clock_.available() ? "PCF8563" : "off",
-                 camera_.Available() ? "SC2356" : "off");
+                 rtc_clock_.available() ? "PCF8563" : "off", camera_.Available() ? "SC2356" : "off");
         return registered && context.Publish(registration) ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
 

@@ -170,6 +170,9 @@ bool IRAM_ATTR D1001CameraController::OnGetNewTrans(esp_cam_ctlr_handle_t, esp_c
     if (chosen < 0) {
         chosen = 0;
     }
+    if (chosen == self->latest_idx_) {
+        self->latest_idx_ = -1;
+    }
     self->writing_idx_ = chosen;
     trans->buffer = self->csi_buffers_[chosen];
     trans->buflen = self->csi_buffer_size_;
@@ -304,6 +307,7 @@ esp_err_t D1001CameraController::ConfigureIspPipelineLocked() {
     }
 
     ESP_RETURN_ON_ERROR(esp_isp_enable(isp_proc_), kTag, "enable ISP processor failed");
+    isp_enabled_ = true;
     return ESP_OK;
 }
 
@@ -317,8 +321,8 @@ esp_err_t D1001CameraController::EnsurePpaScratchLocked(size_t required_bytes) {
         ppa_scratch_ = nullptr;
         ppa_scratch_size_ = 0U;
     }
-    ppa_scratch_ = static_cast<uint8_t*>(
-        heap_caps_aligned_alloc(cache_align_, aligned_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA));
+    ppa_scratch_ =
+        static_cast<uint8_t*>(heap_caps_aligned_alloc(cache_align_, aligned_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA));
     if (ppa_scratch_ == nullptr) {
         ESP_LOGE(kTag, "PPA scratch alloc %u bytes failed (spiram free=%u largest=%u)",
                  static_cast<unsigned>(aligned_bytes),
@@ -454,6 +458,7 @@ esp_err_t D1001CameraController::StartPipelineLocked() {
         StopPipelineLocked();
         return err;
     }
+    csi_enabled_ = true;
 
     err = ConfigureIspPipelineLocked();
     if (err != ESP_OK) {
@@ -468,6 +473,7 @@ esp_err_t D1001CameraController::StartPipelineLocked() {
         StopPipelineLocked();
         return err;
     }
+    csi_started_ = true;
 
     err = sensor_.ConfigureRaw8_1280x720_30fps();
     if (err == ESP_OK) {
@@ -489,17 +495,30 @@ esp_err_t D1001CameraController::StartPipelineLocked() {
 }
 
 void D1001CameraController::StopPipelineLocked() {
+    // Strictly reverse startup: stop sensor stream, stop and disable CSI DMA/ISRs
+    // while ISP is still alive, tear down ISP, then delete the CSI controller.
     if (available_) {
         (void)sensor_.SetStreaming(false);
     }
+    if (csi_handle_ != nullptr) {
+        if (csi_started_) {
+            (void)esp_cam_ctlr_stop(csi_handle_);
+            csi_started_ = false;
+        }
+        if (csi_enabled_) {
+            (void)esp_cam_ctlr_disable(csi_handle_);
+            csi_enabled_ = false;
+        }
+    }
     if (isp_proc_ != nullptr) {
-        (void)esp_isp_disable(isp_proc_);
+        if (isp_enabled_) {
+            (void)esp_isp_disable(isp_proc_);
+            isp_enabled_ = false;
+        }
         (void)esp_isp_del_processor(isp_proc_);
         isp_proc_ = nullptr;
     }
     if (csi_handle_ != nullptr) {
-        (void)esp_cam_ctlr_stop(csi_handle_);
-        (void)esp_cam_ctlr_disable(csi_handle_);
         (void)esp_cam_ctlr_del(csi_handle_);
         csi_handle_ = nullptr;
     }
@@ -691,10 +710,10 @@ void D1001CameraController::UpdateAutoExposureAndWbLocked(const uint16_t* rgb565
 
     // Gentle gray-world white balance update folded into ISP CCM.
     if (wb_count >= 24U && wb_r > 0U && wb_g > 0U && wb_b > 0U) {
-        const float target_r = std::clamp(awb_r_gain_ * (static_cast<float>(wb_g) / static_cast<float>(wb_r)), 0.70F,
-                                          1.85F);
-        const float target_b = std::clamp(awb_b_gain_ * (static_cast<float>(wb_g) / static_cast<float>(wb_b)), 0.70F,
-                                          1.85F);
+        const float target_r =
+            std::clamp(awb_r_gain_ * (static_cast<float>(wb_g) / static_cast<float>(wb_r)), 0.70F, 1.85F);
+        const float target_b =
+            std::clamp(awb_b_gain_ * (static_cast<float>(wb_g) / static_cast<float>(wb_b)), 0.70F, 1.85F);
         const float next_r = awb_r_gain_ + (target_r - awb_r_gain_) * 0.20F;
         const float next_b = awb_b_gain_ + (target_b - awb_b_gain_) * 0.20F;
         if (std::fabs(next_r - awb_r_gain_) > 0.015F || std::fabs(next_b - awb_b_gain_) > 0.015F) {
