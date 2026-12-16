@@ -14,6 +14,7 @@ list(APPEND micropixel_sources
     "platform/boards/reterminal-d1001/power_key.cpp"
     "platform/boards/reterminal-d1001/presentation.cpp"
     "platform/boards/reterminal-d1001/rtc_clock.cpp"
+    "platform/boards/reterminal-d1001/sd_card.cpp"
     "platform/boards/reterminal-d1001/touch_hardware.cpp"
     "platform/drivers/power/bq27220.cpp"
     "platform/drivers/rtc/pcf8563.cpp"
@@ -21,10 +22,11 @@ list(APPEND micropixel_sources
     "platform/input/esp_lcd_touch_input.cpp"
     "platform/sensors/polled_inertial_sensor_peripheral.cpp"
     "platform/sensors/polled_vector_sensor_peripheral.cpp"
+    "platform/storage/sector_block_storage.cpp"
     "platform/wifi/esp_hosted_radio.cpp"
     "platform/transports/development_display_control.cpp"
     "platform/transports/usb_serial_jtag_local_control.cpp"
 )
 
-list(APPEND micropixel_requires esp_adc esp_lcd_jd9365 esp_lcd_touch_gsl3670 esp_io_expander_pca9535 esp_lcd_touch
-     esp_io_expander esp_codec_dev)
+list(APPEND micropixel_requires esp_adc esp_driver_sdmmc sdmmc esp_lcd_jd9365 esp_lcd_touch_gsl3670
+     esp_io_expander_pca9535 esp_lcd_touch esp_io_expander esp_codec_dev)
