@@ -419,6 +419,9 @@ build_and_run power_policy \
 build_and_run rx8130_codec \
     "$workspace_root/tools/tests/test_rx8130_codec.cpp"
 
+build_and_run pcf8563_codec \
+    "$workspace_root/tools/tests/test_pcf8563_codec.cpp"
+
 # Reviewed hardware fixes: the INA226 must leave power-down, the RX8130
 # voltage-loss flag must only be cleared deliberately, and the RTC policy must
 # never write from an untrustworthy clock. The policy runs for both boards

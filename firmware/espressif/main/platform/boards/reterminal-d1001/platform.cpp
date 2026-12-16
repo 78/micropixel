@@ -17,6 +17,7 @@
 #include "platform/boards/reterminal-d1001/power_controller.hpp"
 #include "platform/boards/reterminal-d1001/power_key.hpp"
 #include "platform/boards/reterminal-d1001/presentation.hpp"
+#include "platform/boards/reterminal-d1001/rtc_clock.hpp"
 #include "platform/boards/reterminal-d1001/touch_hardware.hpp"
 #include "platform/drivers/sensors/lsm6ds3.hpp"
 #include "platform/lvgl/guest_graphics_operations.hpp"
@@ -64,6 +65,9 @@ class ReTerminalD1001Board final : public Board {
         ESP_RETURN_ON_ERROR(hardware_.Initialize(), kTag, "initialize board hardware failed");
         ESP_RETURN_ON_ERROR(state_.system_i2c_executor.Initialize(), kTag, "start system I2C executor failed");
         ESP_RETURN_ON_ERROR(state_.touch_i2c_executor.Initialize(), kTag, "start touch I2C executor failed");
+        // Seed the system clock from the PCF8563 RTC before the UI and network
+        // come up; periodic write-back keeps it aligned with SNTP afterwards.
+        rtc_clock_.Initialize(hardware_.I2cBus(), state_.system_i2c_executor);
         ESP_RETURN_ON_ERROR(hardware_.ResetPanelAndTouch(), kTag, "reset panel and touch failed");
         ESP_RETURN_ON_ERROR(InitializeDisplayHardware(state_), kTag, "initialize JD9365 display failed");
         ESP_RETURN_ON_ERROR(RegisterLvglDisplay(state_), kTag, "register LVGL display failed");
@@ -195,10 +199,11 @@ class ReTerminalD1001Board final : public Board {
                                        "Built-in LSM6DS3TR-C gyroscope") &&
                 registered;
         }
-        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s, battery=%s",
+        ESP_LOGI(kTag, "ready: JD9365 800x1280 RGB565, GSL3670 %s, audio=%s, imu=%s, battery=%s, rtc=%s",
                  touch_status == ESP_OK ? "polling" : "off", audio_status == ESP_OK ? "ES8311" : "off",
                  inertial_sensors_.acceleration_available() ? "LSM6DS3TR-C" : "off",
-                 !battery_.available() ? "off" : (battery_.using_fuel_gauge() ? "BQ27220" : "ADC"));
+                 !battery_.available() ? "off" : (battery_.using_fuel_gauge() ? "BQ27220" : "ADC"),
+                 rtc_clock_.available() ? "PCF8563" : "off");
         return registered && context.Publish(registration) ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
 
@@ -235,6 +240,7 @@ class ReTerminalD1001Board final : public Board {
     reterminal_d1001::D1001PowerController power_;
     reterminal_d1001::D1001PowerKey power_key_;
     reterminal_d1001::BatteryPeripheral battery_{};
+    reterminal_d1001::RtcClock rtc_clock_{};
     wifi::EspHostedRadio wifi_radio_{};
     wifi::WifiManager wifi_{wifi_radio_};
     reterminal_d1001::D1001Presentation presentation_;

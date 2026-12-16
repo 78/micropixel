@@ -24,6 +24,7 @@ inline constexpr i2c_port_num_t kSystemI2cPort = I2C_NUM_1;
 inline constexpr gpio_num_t kSystemI2cScl = GPIO_NUM_21;
 inline constexpr gpio_num_t kSystemI2cSda = GPIO_NUM_20;
 inline constexpr uint32_t kSystemI2cFrequencyHz = 400'000;
+inline constexpr uint8_t kRtcAddress = 0x51U;
 inline constexpr uint8_t kFuelGaugeAddress = 0x55U;
 
 // Touch I2C (I2C0): the GSL3670 shares this bus with the camera and light
